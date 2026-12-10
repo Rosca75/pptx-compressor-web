@@ -540,3 +540,114 @@ func TestExpansionWithinLimitNoOverflow(t *testing.T) {
 		}
 	}
 }
+
+// GET calls without a session are answered from an empty session and create
+// nothing: no session in the store and no workspace directory.
+func TestGetWithoutSessionCreatesNothing(t *testing.T) {
+	ts, srv := startServer(t, testLimits())
+	b := newBrowser(t, ts)
+
+	var p ProgressResult
+	if code := b.getJSON("/api/compress/progress", &p); code != 200 || p.State != "idle" {
+		t.Errorf("progress = %d %q, want 200 idle", code, p.State)
+	}
+	var bp BatchProgressResult
+	if code := b.getJSON("/api/folder/progress", &bp); code != 200 || bp.State != "idle" {
+		t.Errorf("folder progress = %d %q, want 200 idle", code, bp.State)
+	}
+	var b64 string
+	if code := b.getJSON("/api/preview?part=ppt/media/image1.png", &b64); code != 200 || b64 != "" {
+		t.Errorf("preview = %d %q, want 200 \"\"", code, b64)
+	}
+	if code, _, _ := b.do("GET", "/api/compress/download", nil, ""); code != http.StatusNotFound {
+		t.Errorf("download = %d, want 404", code)
+	}
+	if n := srv.store.count(); n != 0 {
+		t.Errorf("sessions = %d, want 0", n)
+	}
+	if dirs, _ := filepath.Glob(filepath.Join(srv.store.baseDir, "s-*")); len(dirs) != 0 {
+		t.Errorf("workspaces created: %v", dirs)
+	}
+}
+
+// Previews are served only for ppt/media/ parts of an analysed deck.
+func TestPreviewRestrictions(t *testing.T) {
+	ts, _ := startServer(t, testLimits())
+	b := newBrowser(t, ts)
+	code, body := b.upload("/api/upload", "Deck.pptx", testDeck(t))
+	if code != 200 {
+		t.Fatalf("upload = %d %s", code, body)
+	}
+	var up uploadResp
+	_ = json.Unmarshal(body, &up)
+
+	preview := func(part string) string {
+		var s string
+		b.getJSON("/api/preview?part="+url.QueryEscape(part), &s)
+		return s
+	}
+	if s := preview("ppt/media/image1.png"); s != "" {
+		t.Errorf("preview before analyze = %d chars, want none", len(s))
+	}
+	b.postJSON("/api/analyze", map[string]string{"fileId": up.FileID}, nil)
+	if s := preview("ppt/media/image1.png"); len(s) < 100 {
+		t.Errorf("media preview = %d chars, want a thumbnail", len(s))
+	}
+	for _, part := range []string{"ppt/presentation.xml", "[Content_Types].xml", "../ppt/media/image1.png"} {
+		if s := preview(part); s != "" {
+			t.Errorf("preview(%q) = %d chars, want none", part, len(s))
+		}
+	}
+}
+
+// A session the sweeper closed refuses new uploads instead of recreating its
+// deleted workspace.
+func TestClosedSessionRefusesUploads(t *testing.T) {
+	ts, srv := startServer(t, testLimits())
+	b := newBrowser(t, ts)
+	if code, body := b.upload("/api/upload", "Deck.pptx", testDeck(t)); code != 200 {
+		t.Fatalf("upload = %d %s", code, body)
+	}
+	// Mark the (only) session closed but leave it reachable, as if the
+	// sweeper ran while this request was in flight.
+	srv.store.mu.Lock()
+	var sess *Session
+	for _, s := range srv.store.sessions {
+		sess = s
+	}
+	srv.store.mu.Unlock()
+	sess.mu.Lock()
+	sess.closed = true
+	sess.mu.Unlock()
+
+	if code, _ := b.upload("/api/upload", "Deck.pptx", testDeck(t)); code != http.StatusGone {
+		t.Errorf("upload into closed session = %d, want 410", code)
+	}
+	var scan FolderScanResult
+	b.postJSON("/api/folder/scan", map[string]any{"folder": "F", "files": []map[string]any{{"path": "a.pptx", "bytes": 1}}}, &scan)
+	if code, _ := b.upload("/api/folder/upload?path=a.pptx", "a.pptx", testDeck(t)); code != http.StatusGone {
+		t.Errorf("folder upload into closed session = %d, want 410", code)
+	}
+}
+
+// Error messages lose their server paths before reaching the browser.
+func TestScrubServerPaths(t *testing.T) {
+	ws := filepath.Join(string(filepath.Separator)+"w", "s-123")
+	s := &Session{workDir: ws}
+	cases := map[string]string{
+		`open pptx "` + filepath.Join(ws, "single", "abcdef", "Deck.pptx") + `": EOF`:           `open pptx "Deck.pptx": EOF`,
+		`create output "` + filepath.Join(ws, "batch", "src", "sub", "a_compressed.pptx") + `"`: `create output "sub` + string(filepath.Separator) + `a_compressed.pptx"`,
+		"finalize archive: " + filepath.Join(ws, "batch", "out", "x.zip"):                       "finalize archive: x.zip",
+		"no path here": "no path here",
+	}
+	for in, want := range cases {
+		if got := s.scrub(in); got != want {
+			t.Errorf("scrub(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// snapshotBatch scrubs per-file errors too.
+	s.batchProg.Results = []BatchFileResult{{Path: "a.pptx", State: "error", Error: "open " + filepath.Join(ws, "batch", "src", "a.pptx")}}
+	if got := s.snapshotBatch().Results[0].Error; got != "open a.pptx" {
+		t.Errorf("batch row error = %q", got)
+	}
+}

@@ -13,11 +13,18 @@
 
 package main
 
+import (
+	"archive/zip"
+	"context"
+	"io"
+	"strings"
+)
+
 // analyzePackage opens the .pptx at path without modifying it, inventories its
 // media, fonts and composition, and returns the AnalysisResult the frontend
-// renders. It also returns the opened package so the caller can cache it for
-// thumbnail previews; the package is nil when analysis failed (the error text
-// is then in AnalysisResult.Error, exactly as upstream reports it).
+// renders. It also returns the opened package, which is nil when analysis
+// failed (the error text is then in AnalysisResult.Error, exactly as upstream
+// reports it). The web handler only uses it as a success flag and drops it.
 func analyzePackage(path string) (AnalysisResult, *PptxFile) {
 	// Open the archive (a .pptx is a ZIP) fully into memory and validate it.
 	p, err := OpenPptx(path)
@@ -77,26 +84,62 @@ func analyzePackage(path string) (AnalysisResult, *PptxFile) {
 	}, p
 }
 
-// previewFromPackage returns a base64 JPEG thumbnail (no data: prefix) of the
-// raster media part partName inside p, or "" when there is nothing to show.
-// It reproduces upstream App.GetImagePreview minus the Wails-bound cache.
-func previewFromPackage(p *PptxFile, partName string) string {
-	if p == nil {
+// previewSlots bounds how many thumbnails are decoded at once across all
+// sessions. Decoding a large photo needs width*height*4 bytes of RAM, and the
+// browser asks for several thumbnails in parallel, so without a bound a few
+// users scrolling big decks could exhaust memory.
+var previewSlots = make(chan struct{}, 4)
+
+// previewFromFile returns a base64 JPEG thumbnail (no data: prefix) of the
+// raster media part partName inside the .pptx at path, or "" when there is
+// nothing to show. It reproduces upstream App.GetImagePreview, except that it
+// reads the one requested part from disk instead of keeping the whole deck in
+// memory (on a shared server that cache would grow with every user).
+//
+// Only parts under ppt/media/ are served: those are the only parts the upload
+// guard checked for oversized images (MAX_IMAGE_MPX), and the only ones the
+// Images tab shows.
+func previewFromFile(ctx context.Context, path, partName string) string {
+	if !strings.HasPrefix(partName, mediaPrefix) {
 		return ""
 	}
-	e := p.entry(partName)
-	if e == nil || !isRasterFormat(detectFormat(e.data)) {
-		return "" // only raster parts have previews
-	}
-	if e.crcMismatch {
-		// Never decode bytes whose checksum did not match (same caution as the
-		// compression path). The frontend already skips these; this is the
-		// backstop.
+	// Wait for a decode slot (or give up if the browser went away).
+	select {
+	case previewSlots <- struct{}{}:
+		defer func() { <-previewSlots }()
+	case <-ctx.Done():
 		return ""
 	}
-	b64, err := thumbnailBase64(e.data, 160)
+
+	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return ""
 	}
-	return b64
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name != partName {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return ""
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			// Includes zip.ErrChecksum: never decode bytes whose checksum
+			// did not match (same caution as upstream and the compression
+			// path; the frontend already skips these parts).
+			return ""
+		}
+		if !isRasterFormat(detectFormat(data)) {
+			return "" // only raster parts have previews
+		}
+		b64, err := thumbnailBase64(data, 160)
+		if err != nil {
+			return ""
+		}
+		return b64
+	}
+	return ""
 }

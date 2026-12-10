@@ -102,14 +102,31 @@ type sessionHandler func(w http.ResponseWriter, r *http.Request, sess *Session)
 // api wraps a sessionHandler with the checks every API call needs: the
 // same-origin check on state-changing requests, no caching, and the session
 // lookup/creation.
+//
+// Only state-changing calls (POST) create a session. A GET without a session
+// (a probe, a stale tab after a restart) is answered from an empty,
+// throw-away Session that is never stored: progress reads "idle", a preview
+// is "" and a download is 404, and no workspace is created.
 func (s *server) api(h sessionHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet && !sameOrigin(r) {
+		if r.Method == http.MethodGet {
+			sess := s.store.lookup(r)
+			if sess == nil {
+				sess = &Session{} // empty and unstored: GET handlers only read
+			}
+			h(w, r, sess)
+			return
+		}
+		if !sameOrigin(r) {
 			writeError(w, http.StatusForbidden, "bad_origin", "cross-origin request refused")
 			return
 		}
 		sess, err := s.store.getOrCreate(w, r)
+		if errors.Is(err, errTooManySessions) {
+			writeError(w, http.StatusServiceUnavailable, "busy", "the server is busy; please try again later")
+			return
+		}
 		if err != nil {
 			log.Printf("session: %v", err)
 			writeError(w, http.StatusInternalServerError, "server_error", "could not create a session")
@@ -283,6 +300,11 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request, sess *Sess
 	id := newID()[:24]
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+	if sess.closed { // the session expired while we were receiving
+		removeFile(rf.path)
+		writeError(w, http.StatusGone, "session_expired", "the session expired; please upload the file again")
+		return
+	}
 	if sess.running { // a job started while we were receiving
 		removeFile(rf.path)
 		writeError(w, http.StatusConflict, "busy", "a compression is running; cancel it or wait")
@@ -335,8 +357,12 @@ func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request, sess *Ses
 		writeError(w, http.StatusServiceUnavailable, "busy", "the server is busy; please try again in a minute")
 		return
 	}
+	// The opened package (the whole deck in RAM) is dropped at once: keeping
+	// it per session would let a few users exhaust the server's memory.
+	// Thumbnails read their one part from the uploaded file instead.
 	res, p := analyzePackage(up.path)
 	releaseSlot()
+	ok = p != nil // analysed successfully (p itself is not kept)
 
 	// Report the display name, never the server path (also inside errors).
 	res.Path = up.name
@@ -344,20 +370,31 @@ func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request, sess *Ses
 
 	sess.mu.Lock()
 	if sess.single != nil && sess.single.id == up.id {
-		sess.analyzed = p // cached for thumbnails (nil on failure)
+		sess.analyzedID = "" // previews only for a successfully analysed deck
+		if ok {
+			sess.analyzedID = up.id
+		}
 	}
 	sess.mu.Unlock()
 	writeJSON(w, http.StatusOK, res)
 }
 
 // handlePreview is GetImagePreview: GET ?part=ppt/media/x.png -> base64
-// string (JSON-encoded), "" when unavailable — the same contract as upstream.
+// string (JSON-encoded), "" when unavailable: the same contract as upstream.
+// Previews exist only for the deck the session last analysed successfully.
 func (s *server) handlePreview(w http.ResponseWriter, r *http.Request, sess *Session) {
 	part := r.URL.Query().Get("part")
+	var path string
 	sess.mu.Lock()
-	p := sess.analyzed
+	if sess.single != nil && sess.analyzedID == sess.single.id {
+		path = sess.single.path
+	}
 	sess.mu.Unlock()
-	writeJSON(w, http.StatusOK, previewFromPackage(p, part))
+	if path == "" {
+		writeJSON(w, http.StatusOK, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, previewFromFile(r.Context(), path, part))
 }
 
 // handleCompressStart is StartCompression: POST {fileId, options}.
@@ -539,21 +576,14 @@ func (s *server) handleFolderUpload(w http.ResponseWriter, r *http.Request, sess
 		writeError(w, http.StatusUnprocessableEntity, "not_pptx", "only .pptx files can be compressed")
 		return
 	}
+	// Check once before receiving (cheap refusal), and again under the lock
+	// before storing: the body can take minutes, during which another tab
+	// may rescan a different folder or upload other decks.
 	sess.mu.Lock()
-	scanned := sess.batchFolder != ""
-	count := len(sess.batchUploads)
-	_, already := sess.batchUploads[rel]
-	running := sess.running
+	gen := sess.batchGen
+	refused := s.refuseFolderUploadLocked(w, sess, rel)
 	sess.mu.Unlock()
-	switch {
-	case running:
-		writeError(w, http.StatusConflict, "busy", "a compression is running; cancel it or wait")
-		return
-	case !scanned:
-		writeError(w, http.StatusConflict, "not_scanned", "scan the folder first")
-		return
-	case s.lim.maxBatchFiles > 0 && !already && count >= s.lim.maxBatchFiles:
-		writeError(w, http.StatusUnprocessableEntity, "too_many_files", "too many files for one run")
+	if refused {
 		return
 	}
 
@@ -570,9 +600,13 @@ func (s *server) handleFolderUpload(w http.ResponseWriter, r *http.Request, sess
 
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.running {
+	if sess.batchGen != gen { // the folder was rescanned meanwhile
 		removeFile(rf.path)
-		writeError(w, http.StatusConflict, "busy", "a compression is running; cancel it or wait")
+		writeError(w, http.StatusConflict, "not_scanned", "the folder selection changed; scan it again")
+		return
+	}
+	if s.refuseFolderUploadLocked(w, sess, rel) {
+		removeFile(rf.path)
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil || os.Rename(rf.path, dest) != nil {
@@ -582,6 +616,27 @@ func (s *server) handleFolderUpload(w http.ResponseWriter, r *http.Request, sess
 	}
 	sess.batchUploads[rel] = rf.bytes
 	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "bytes": rf.bytes})
+}
+
+// refuseFolderUploadLocked writes the error and returns true when a folder
+// upload of rel cannot be stored now: the session expired, a job is running,
+// no folder was scanned, or the run already holds MAX_BATCH_FILES decks.
+// Caller holds sess.mu.
+func (s *server) refuseFolderUploadLocked(w http.ResponseWriter, sess *Session, rel string) bool {
+	_, already := sess.batchUploads[rel]
+	switch {
+	case sess.closed:
+		writeError(w, http.StatusGone, "session_expired", "the session expired; please pick the folder again")
+	case sess.running:
+		writeError(w, http.StatusConflict, "busy", "a compression is running; cancel it or wait")
+	case sess.batchFolder == "":
+		writeError(w, http.StatusConflict, "not_scanned", "scan the folder first")
+	case s.lim.maxBatchFiles > 0 && !already && len(sess.batchUploads) >= s.lim.maxBatchFiles:
+		writeError(w, http.StatusUnprocessableEntity, "too_many_files", "too many files for one run")
+	default:
+		return false
+	}
+	return true
 }
 
 // handleFolderStart is StartBatchCompression: POST {recursive, outputMode,

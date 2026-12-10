@@ -1,4 +1,4 @@
-# UPSTREAM.md — relationship with the desktop repository
+# UPSTREAM.md: relationship with the desktop repository
 
 This repository is the **web edition** of PPTX Compressor. Its compression
 engine is copied from the desktop repository **`Rosca75/pptx-compressor`**
@@ -31,7 +31,7 @@ files. When upstream changes one of these, port it by hand:
 | Upstream (`app.go`) | Web repo |
 |---|---|
 | `AnalyzePptx` | `analysis.go` → `analyzePackage` (used by `Session.Analyze` and the `App` shim in `compat.go`) |
-| `GetImagePreview` | `analysis.go` → `previewFromPackage` |
+| `GetImagePreview` | `analysis.go` → `previewFromFile` (reads the one part from the uploaded file; no in-memory cache) |
 | `StartCompression` / `GetProgress` / `CancelCompression` | `session.go` + `webjobs.go` (`runSingleJob`) |
 | `StartBatchCompression` / `GetBatchProgress` | `session.go` + `webjobs.go` (`runBatchJob`) |
 | `ScanFolder` | `handlers.go` (`handleFolderScan`, filters with upstream `isBatchCandidate`) |

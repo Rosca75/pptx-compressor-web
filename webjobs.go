@@ -148,9 +148,6 @@ func runSingleJob(ctx context.Context, s *Session, srcPath string, reqOpts Compr
 		s.singleProg.FileBytesBefore = oc.fileBytesBefore
 		s.singleProg.FileBytesAfter = oc.fileBytesAfter
 		s.singleOutput = oc.outputPath
-		// The report replaces the analysis view (a new Analyze re-caches
-		// it), so free the in-memory copy of the deck used for thumbnails.
-		s.analyzed = nil
 	}
 }
 

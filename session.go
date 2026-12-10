@@ -26,10 +26,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -56,16 +58,18 @@ type Session struct {
 
 	mu       sync.Mutex
 	lastSeen time.Time // last request time, drives idle expiry
+	closed   bool      // set when the session is swept or the server stops: nothing may be stored any more
 
 	// ---- single-file mode ----------------------------------------------
 	single       *upload        // the currently selected deck (nil before upload)
-	analyzed     *PptxFile      // cached package for thumbnails (nil when dropped)
+	analyzedID   string         // upload id whose analysis succeeded (thumbnails are served for it only)
 	singleProg   ProgressResult // what GET /api/compress/progress returns
 	singleOutput string         // absolute path of the verified output (when done)
 
 	// ---- folder (batch) mode -------------------------------------------
 	batchFolder  string              // display name of the chosen folder
 	batchUploads map[string]int64    // relative path -> size of each uploaded deck
+	batchGen     int                 // bumped on every batch reset, so an upload that started before a reset is refused
 	batchProg    BatchProgressResult // what GET /api/folder/progress returns
 	batchOutput  string              // absolute path of the result .zip (when done)
 
@@ -111,7 +115,7 @@ func (s *Session) snapshotSingle() ProgressResult {
 	defer s.mu.Unlock()
 	p := s.singleProg
 	p.Results = slices.Clone(p.Results)
-	p.Errors = slices.Clone(p.Errors)
+	p.Errors = s.scrubAll(p.Errors)
 	if p.State == "" {
 		p.State = "idle"
 	}
@@ -124,11 +128,46 @@ func (s *Session) snapshotBatch() BatchProgressResult {
 	defer s.mu.Unlock()
 	p := s.batchProg
 	p.Results = slices.Clone(p.Results)
-	p.Errors = slices.Clone(p.Errors)
+	for i := range p.Results {
+		p.Results[i].Error = s.scrub(p.Results[i].Error)
+	}
+	p.Errors = s.scrubAll(p.Errors)
 	if p.State == "" {
 		p.State = "idle"
 	}
 	return p
+}
+
+// scrub removes server paths from a message before it is sent to the browser
+// (CLAUDE.md rule: the browser only ever sees display names or folder-relative
+// paths). Engine errors quote full paths, e.g. `open pptx "<workDir>/single/
+// <id>/Deck.pptx"`; after scrubbing that reads `open pptx "Deck.pptx"`, and a
+// batch path reads as the deck's path relative to the folder the user picked.
+func (s *Session) scrub(msg string) string {
+	if s.workDir == "" || !strings.Contains(msg, s.workDir) {
+		return msg // the common case: nothing to hide
+	}
+	sep := regexp.QuoteMeta(string(filepath.Separator))
+	// Longest prefixes first: "<workDir>/single/<upload id>/",
+	// "<workDir>/batch/src/", "<workDir>/batch/out/", then the bare workDir.
+	re := regexp.MustCompile(regexp.QuoteMeta(s.workDir) +
+		`(` + sep + `single` + sep + `[^/\\]+` + sep +
+		`|` + sep + `batch` + sep + `(src|out)` + sep +
+		`|` + sep + `)?`)
+	return re.ReplaceAllString(msg, "")
+}
+
+// scrubAll returns a scrubbed copy of msgs (the original slice is untouched,
+// so the job goroutine can keep appending to it).
+func (s *Session) scrubAll(msgs []string) []string {
+	if msgs == nil {
+		return nil
+	}
+	out := make([]string, len(msgs))
+	for i, m := range msgs {
+		out[i] = s.scrub(m)
+	}
+	return out
 }
 
 // =============================================================================
@@ -144,6 +183,15 @@ type sessionStore struct {
 	ttl          time.Duration // idle time after which a session is deleted
 	secureCookie bool          // set the cookie's Secure flag (HTTPS only)
 }
+
+// maxSessions caps how many sessions can exist at once. Each one owns a
+// directory and some memory, so a script hammering the API without a cookie
+// must not be able to create them without limit. A real deployment (a few
+// dozen colleagues) stays far below it.
+const maxSessions = 1000
+
+// errTooManySessions is returned by getOrCreate when maxSessions is reached.
+var errTooManySessions = errors.New("too many sessions")
 
 // newSessionStore prepares baseDir (removing workspaces left behind by a
 // previous run of the server) and returns an empty store.
@@ -179,8 +227,8 @@ func newID() string {
 }
 
 // lookup returns the session named by the request's cookie, or nil. It never
-// creates one: read-only endpoints (progress, download) use it so a stray
-// request does not allocate a workspace.
+// creates one: the read-only GET endpoints (progress, preview, download) use
+// it so a stray request does not allocate a workspace.
 func (st *sessionStore) lookup(r *http.Request) *Session {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
@@ -200,6 +248,9 @@ func (st *sessionStore) lookup(r *http.Request) *Session {
 func (st *sessionStore) getOrCreate(w http.ResponseWriter, r *http.Request) (*Session, error) {
 	if s := st.lookup(r); s != nil {
 		return s, nil
+	}
+	if st.count() >= maxSessions {
+		return nil, errTooManySessions
 	}
 	// A private directory with a random name (independent of the secret id).
 	dir, err := os.MkdirTemp(st.baseDir, "s-")
@@ -246,11 +297,15 @@ func (st *sessionStore) sweep(now time.Time) {
 	for id, s := range st.sessions {
 		s.mu.Lock()
 		idle := now.Sub(s.lastSeen)
-		s.mu.Unlock()
 		if idle > st.ttl {
+			// Mark it closed under its own lock: a request that fetched
+			// this session just before the sweep will then refuse to
+			// store files (which would recreate the deleted workspace).
+			s.closed = true
 			expired = append(expired, s)
 			delete(st.sessions, id)
 		}
+		s.mu.Unlock()
 	}
 	st.mu.Unlock()
 
@@ -291,6 +346,9 @@ func (st *sessionStore) closeAll() {
 	}
 	st.mu.Unlock()
 	for _, s := range all {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
 		s.cancelJob()
 		_ = os.RemoveAll(s.workDir)
 	}
@@ -306,7 +364,7 @@ func (st *sessionStore) closeAll() {
 func (s *Session) resetSingleLocked() {
 	_ = os.RemoveAll(s.singleDir())
 	s.single = nil
-	s.analyzed = nil
+	s.analyzedID = ""
 	s.singleProg = ProgressResult{}
 	s.singleOutput = ""
 }
@@ -317,6 +375,7 @@ func (s *Session) resetBatchLocked() {
 	_ = os.RemoveAll(filepath.Join(s.workDir, "batch"))
 	s.batchFolder = ""
 	s.batchUploads = map[string]int64{}
+	s.batchGen++
 	s.batchProg = BatchProgressResult{}
 	s.batchOutput = ""
 }

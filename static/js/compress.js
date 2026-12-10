@@ -76,13 +76,26 @@ async function onCancel() {
 /** Poll GetProgress until the job reaches a terminal state. */
 function startPolling() {
   stopPolling();
-  state.pollTimer = setInterval(async () => {
+  // setInterval does not wait for the previous poll: when a request takes
+  // longer than POLL_MS, two polls can both see "done". Each poll checks that
+  // its timer is still the live one after the await, so the report and the
+  // automatic download happen once.
+  const timer = setInterval(async () => {
     try {
       const p = await apiGetProgress();
+      if (state.pollTimer !== timer) return; // a newer poll already finished the run
       state.progress = p;
       updateProgressUI(p);
 
       // Terminal states end the poll loop.
+      // "idle" while a run is being watched means the server lost the
+      // session (restart or expiry): stop instead of polling forever.
+      if (p.state === 'idle') {
+        stopPolling();
+        setRunningUI(false);
+        showToast('Compression stopped: the server restarted or the session expired. Please try again.', 'error');
+        return;
+      }
       if (p.state === 'done' || p.state === 'cancelled' || p.state === 'error') {
         stopPolling();
         setRunningUI(false);
@@ -94,11 +107,13 @@ function startPolling() {
         else if (p.state === 'error') showToast('Compression failed', 'error');
       }
     } catch (e) {
+      if (state.pollTimer !== timer) return;
       stopPolling();
       setRunningUI(false);
       showToast('Lost contact with backend: ' + e, 'error');
     }
   }, POLL_MS);
+  state.pollTimer = timer;
 }
 
 /** Stop the polling interval if active. */
