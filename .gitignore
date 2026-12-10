@@ -1,0 +1,36 @@
+# Binary outputs (go build)
+pptx-compressor-web
+*.exe
+
+# Go build artifacts
+*.o
+*.a
+*.so
+*.test
+*.out
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Test .pptx fixtures / compression output / local work dirs
+*_compressed.pptx
+samples/
+testdata/output/
+tmp/
+
+# Coverage
+coverage.out
+coverage.html
+*.coverprofile
+
+# Vendor directory
+vendor/

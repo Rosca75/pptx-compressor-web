@@ -1,0 +1,247 @@
+/* table.css — The media analysis table (Zone D). */
+
+.media-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--bg);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  font-size: var(--font-size-small);
+}
+
+.media-table thead th {
+  text-align: left;
+  padding: var(--space-sm) var(--space-md);
+  background: var(--primary);
+  color: #fff;
+  font-weight: var(--font-weight-semi);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+}
+
+.media-table tbody td {
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.media-table tbody tr:hover { background: var(--bg-subtle); }
+
+/* Part name shown in monospace so image paths line up. */
+.media-table td.part-name {
+  font-family: var(--font-mono);
+  color: var(--text-light);
+}
+
+/* Numeric columns are right-aligned with tabular figures. */
+.media-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Action badges (proposed action column). */
+.action-badge {
+  display: inline-block;
+  padding: 2px var(--space-sm);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semi);
+  background: var(--bg-subtle);
+  color: var(--text-light);
+}
+.action-badge.recompress { background: rgba(74,144,226,0.15); color: var(--primary-light); }
+.action-badge.convert    { background: rgba(80,200,120,0.15); color: var(--success); }
+.action-badge.skip       { background: rgba(245,166,35,0.15); color: var(--warning); }
+.action-badge.remove     { background: rgba(231,76,60,0.15);  color: var(--danger); }
+
+/* Stale-checksum marker in the format column. Amber like the "skip" action it
+   forces — the image is fine, we just decline to re-encode it. */
+.crc-badge {
+  display: inline-block;
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius);
+  font-size: 0.65rem;
+  font-weight: var(--font-weight-semi);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: rgba(245,166,35,0.15);
+  color: var(--warning);
+  cursor: help;
+}
+
+/* ---------------------------------------------------------------------------
+   Thumbnails (preview column) — with hover-to-enlarge
+--------------------------------------------------------------------------- */
+.media-table td.thumb-cell { width: 56px; }
+.thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  /* Enlarge smoothly on hover (see .thumb:hover below). */
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transform-origin: left center;
+}
+.thumb img { max-width: 100%; max-height: 100%; display: block; }
+
+/* Mouse-over preview: scale the thumbnail up so the user can inspect the image
+   without opening it. Grows from the left edge into the table so it stays in
+   view, and lifts above neighbouring rows with a shadow. */
+.thumb:hover {
+  transform: scale(3.2);
+  box-shadow: var(--shadow-md);
+  z-index: 30;
+  position: relative;
+  background: var(--bg);
+}
+
+/* ---------------------------------------------------------------------------
+   Row selection (checkbox column + bulk actions)
+--------------------------------------------------------------------------- */
+.media-table th.select-col,
+.media-table td.select-cell { width: 32px; text-align: center; }
+.media-table td.select-cell input,
+.media-table th.select-col input { cursor: pointer; }
+.media-table tbody tr.row-selected { background: rgba(74,144,226,0.10); }
+.media-table tbody tr.row-selected:hover { background: rgba(74,144,226,0.16); }
+
+/* Usage badges (is the image actually placed on a slide?). */
+.usage-badge {
+  display: inline-block;
+  padding: 2px var(--space-sm);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semi);
+  background: var(--bg-subtle);
+  color: var(--text-light);
+}
+.usage-badge.on-slide  { background: rgba(80,200,120,0.15); color: var(--success); }
+.usage-badge.off-slide { background: rgba(74,144,226,0.15); color: var(--primary-light); }
+.usage-badge.unused    { background: rgba(231,76,60,0.15);  color: var(--danger); }
+
+/* Sortable headers show a pointer and highlight on hover. */
+.media-table th.sortable { cursor: pointer; user-select: none; }
+.media-table th.sortable:hover { background: var(--primary-light); }
+
+/* Per-image override dropdown sits compactly in its column. */
+.override-select { padding: 2px var(--space-xs); font-size: 0.75rem; }
+
+/* Report per-image table saved column highlights real savings. */
+.media-table td.num.saved { color: var(--success); font-weight: var(--font-weight-semi); }
+
+/* "unused" / savings hints in small grey text. */
+.media-table td small { color: var(--text-light); font-size: 0.7rem; }
+
+/* ---------------------------------------------------------------------------
+   File-composition breakdown ("where are the bytes")
+--------------------------------------------------------------------------- */
+.composition {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: var(--space-md);
+  margin-bottom: var(--space-md);
+}
+.composition-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: var(--space-sm);
+}
+.composition-title { font-weight: var(--font-weight-semi); color: var(--text); }
+.composition-total { font-variant-numeric: tabular-nums; color: var(--text-light); }
+
+.composition-bar {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+}
+.composition-seg { display: block; height: 100%; }
+.composition-seg.seg-images { background: var(--primary-light); }
+.composition-seg.seg-videos { background: var(--warning); }
+.composition-seg.seg-fonts  { background: var(--primary); }
+.composition-seg.seg-other  { background: var(--border); }
+
+.composition-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+  margin-top: var(--space-sm);
+  font-size: var(--font-size-small);
+  color: var(--text-light);
+}
+.composition-key { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.composition-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.composition-dot.seg-images { background: var(--primary-light); }
+.composition-dot.seg-videos { background: var(--warning); }
+.composition-dot.seg-fonts  { background: var(--primary); }
+.composition-dot.seg-other  { background: var(--border); }
+
+/* ---------------------------------------------------------------------------
+   Category tabs (Images / Videos / Fonts)
+--------------------------------------------------------------------------- */
+.tab-bar {
+  display: flex;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+  border-bottom: 1px solid var(--border);
+}
+.tab-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--space-sm) var(--space-md);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  font-family: var(--font);
+  color: var(--text-light);
+  transition: color var(--transition), border-color var(--transition);
+}
+.tab-btn .tab-name { font-weight: var(--font-weight-semi); font-size: var(--font-size-body); }
+.tab-btn .tab-meta { font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+.tab-btn:not(.disabled):hover { color: var(--primary); }
+.tab-btn.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+.tab-btn.disabled { opacity: 0.4; cursor: not-allowed; }
+
+.tab-panel { min-height: 40px; }
+
+/* ---------------------------------------------------------------------------
+   Fonts tab (per-family selection)
+--------------------------------------------------------------------------- */
+.fonts-selectall { margin: var(--space-sm) 0; font-weight: var(--font-weight-semi); }
+#fonts-list { display: flex; flex-direction: column; }
+.font-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: var(--space-xs);
+  cursor: pointer;
+  background: var(--bg);
+}
+.font-row:hover { background: var(--bg-subtle); }
+.font-row .font-name { font-weight: var(--font-weight-semi); color: var(--text); }
+.font-row .font-detail { color: var(--text-light); font-size: var(--font-size-small); }
+.font-row .font-size {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-light);
+}

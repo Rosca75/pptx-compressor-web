@@ -1,0 +1,4 @@
+# Go source must be stored and checked out with LF line endings.
+# gofmt only ever emits LF, so a CRLF-committed .go file makes the CI
+# `gofmt -l .` check fail on the Linux runner even when the code is correct.
+*.go text eol=lf
