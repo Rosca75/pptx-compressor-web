@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PPTX Compressor</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="https://unpkg.com/feather-icons"></script>
   <link rel="stylesheet" href="/css/base.css">
@@ -45,11 +46,16 @@
         <label for="pptx-path" id="path-label">PowerPoint file</label>
         <div class="input-group">
           <input type="text" id="pptx-path" placeholder="Select a .pptx file…" readonly
-                 title="The PowerPoint file you want to shrink. It is only read: the compressed result is written to a separate copy unless you choose to replace it.">
+                 title="The PowerPoint file you want to shrink. It is only read: the compressed result is downloaded as a separate copy and your original is never changed.">
           <button class="btn btn-outline btn-sm" id="select-btn"
-                  title="Browse for a .pptx file to compress. Nothing is changed on disk until you click Compress.">
+                  title="Choose a .pptx file to compress. It is uploaded when you click Analyze; your original is never changed.">
             <i data-feather="folder"></i> Open…
           </button>
+          <!-- Web edition: the browser's own pickers, opened by Open… (one for
+               a single .pptx, one for a whole folder in Folder mode). -->
+          <input type="file" id="file-input" hidden
+                 accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation">
+          <input type="file" id="folder-input" hidden webkitdirectory multiple>
           <!-- Batch-only: include subfolders in the scan. -->
           <label class="recursive-label" id="recursive-label" style="display:none"
                  title="When ticked, the scan also looks inside every subfolder, not just the folder you chose.">
@@ -72,7 +78,7 @@
           <i data-feather="minimize-2"></i> Compress
         </button>
         <button class="btn btn-danger" id="cancel-btn" style="display:none"
-                title="Stop the compression in progress. The partly-written output is discarded; your original file is never affected.">
+                title="Stop the upload or compression in progress. The partly-written output is discarded; your original file is never affected.">
           <i data-feather="x-circle"></i> Cancel
         </button>
       </div>
@@ -356,28 +362,20 @@
       <!-- Collapsed by default (hidden); options.js toggles it. -->
       <div class="config-section-body" id="config-general-body" hidden>
 
-      <!-- Group: output file — new copy vs replace the original -->
+      <!-- Group: output file. Web edition: the result is always downloaded
+           ("Replace the original file" does not exist on the web). -->
       <div class="option-group">
         <div class="option-label">Output file</div>
         <label class="radio-label"
-               title="Write the compressed result to a new file (name ending in _compressed) next to the original, leaving your original untouched. The safe default.">
+               title="Download the compressed result as a new file whose name ends in _compressed. In Folder mode, one .zip holds a _compressed copy of every deck, in its subfolder. Your originals are never changed.">
           <input type="radio" name="opt-output-mode" value="copy" checked disabled>
           Create a new copy
         </label>
-        <label class="radio-label"
-               title="Overwrite the original file with the compressed version once it passes a safety check. There is no undo, so keep a backup if unsure.">
-          <input type="radio" name="opt-output-mode" value="replace" disabled>
-          Replace the original file
-        </label>
         <label class="radio-label" id="output-archive-label" style="display:none"
-               title="Folder mode only: collect every compressed deck into a single .zip placed in the folder you scanned. Your original files are left untouched.">
+               title="Folder mode only: download one .zip holding every compressed deck under its original name and subfolder. Your original files are never changed.">
           <input type="radio" name="opt-output-mode" value="archive" disabled>
           Archive all into one .zip
         </label>
-        <p class="option-warning" id="replace-warning" style="display:none">
-          <i data-feather="alert-triangle"></i>
-          The original is overwritten after a safety check. No undo.
-        </p>
       </div>
 
       <!-- Group: cleanup -->
@@ -518,7 +516,7 @@
           Videos become non-playable placeholders.
         </p>
         <p class="option-warning" id="ffmpeg-warning" style="display:none"
-           title="Install ffmpeg (or place ffmpeg.exe next to the app) and re-analyze. Removing videos still works without it.">
+           title="ffmpeg is not installed on the server, so MP4 compression is unavailable. Removing videos still works without it.">
           <i data-feather="alert-triangle"></i>
           ffmpeg not found: MP4 compression unavailable.
         </p>

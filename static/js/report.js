@@ -2,10 +2,11 @@
 //
 // Shown when GetProgress reports state "done". Displays the whole-file size
 // before and after, the percentage saved, a per-image results table, any
-// errors, the output path, and an "open folder" action.
+// errors, the output file name, and a Download button (web edition: the
+// result is also downloaded automatically when the run ends).
 
 import { formatBytes, formatSavings, escapeHtml, actionLabel } from './helpers.js';
-import { apiOpenOutputFolder } from './api.js';
+import { apiDownloadResult } from './api.js';
 
 /**
  * Render the before/after report card from a completed ProgressResult.
@@ -32,17 +33,18 @@ export function renderReport(p) {
       <span class="report-after">${formatBytes(after)}</span>
       <span class="report-pct">${formatSavings(before, after)}</span>
     </div>
-    <p class="report-path">Saved to: <code>${escapeHtml(p.outputPath || '')}</code></p>
+    <p class="report-path">File: <code>${escapeHtml(p.outputPath || '')}</code></p>
     ${resultsTable(p.results)}
     ${errorsBlock(p.errors)}
     <div class="btn-row">
-      <button class="btn btn-outline" id="open-folder-btn">Open folder</button>
+      <button class="btn btn-outline" id="download-btn"
+              title="Download the compressed file again.">Download</button>
     </div>
   `;
 
-  const openBtn = document.getElementById('open-folder-btn');
-  if (openBtn) {
-    openBtn.addEventListener('click', () => apiOpenOutputFolder(p.outputPath));
+  const downloadBtn = document.getElementById('download-btn');
+  if (downloadBtn) {
+    downloadBtn.addEventListener('click', () => apiDownloadResult());
   }
 }
 

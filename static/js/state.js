@@ -4,8 +4,21 @@
 
 /** Global application state shared across all modules. */
 export const state = {
-  /** Absolute path of the selected .pptx (null before selection). */
-  pptxPath: null,
+  /**
+   * The .pptx chosen with the browser file picker (a File; null before
+   * selection). Browsers never reveal the full local path, so the UI shows
+   * pptxName instead.
+   */
+  pptxFile: null,
+
+  /** Display name of the chosen .pptx (null before selection). */
+  pptxName: null,
+
+  /**
+   * Server id of the uploaded copy of pptxFile (null until Analyze uploads
+   * it). Compress reuses the uploaded copy; a new selection clears it.
+   */
+  fileId: null,
 
   /** Latest AnalysisResult from AnalyzePptx (null before first analysis). */
   analysis: null,
@@ -26,8 +39,25 @@ export const state = {
    */
   mode: 'single',
 
-  /** Absolute path of the selected folder in batch mode (null before selection). */
-  folderPath: null,
+  /** Name of the folder chosen in batch mode (null before selection). */
+  folderName: null,
+
+  /**
+   * The folder's files, from the browser's folder picker: one
+   * { file: File, path: 'sub/deck.pptx' (relative to the folder), bytes }
+   * per file. Empty before selection.
+   */
+  folderFiles: [],
+
+  /**
+   * Decks of the current folder already uploaded to the server, keyed by
+   * relative path, value = size. A re-run with other settings does not
+   * upload them again. Cleared when another folder is chosen.
+   */
+  batchUploaded: {},
+
+  /** Upload failures of the current batch run: relative path -> message. */
+  batchUploadErrors: {},
 
   /** Whether the folder scan should include subfolders. */
   recursive: false,
@@ -58,6 +88,15 @@ export const state = {
    */
   running: false,
 
+  /**
+   * True while a deck is being uploaded (Analyze in single mode, Compress in
+   * folder mode). Open… and Analyze are disabled meanwhile.
+   */
+  uploading: false,
+
+  /** Aborts the upload in progress (set while uploading; Cancel calls it). */
+  uploadAbort: null,
+
   /** Interval timer ID for polling compression progress (null when idle). */
   pollTimer: null,
 
@@ -87,7 +126,6 @@ export const state = {
     stripEmbeddedFonts: false,
     /** Embedded font families to strip, by typeface name (set from the Fonts tab). */
     removeFontTypefaces: [],
-    replaceOriginal: false,
     removeVideos: false,
     videoCompression: 'none',
   },

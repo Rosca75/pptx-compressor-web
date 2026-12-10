@@ -42,20 +42,12 @@ function els() {
     useWebp:       document.getElementById('opt-use-webp'),
     removeUnused:  document.getElementById('opt-remove-unused-media'),
     webpWarning:   document.getElementById('webp-warning'),
-    outputMode:    document.querySelectorAll('input[name="opt-output-mode"]'),
-    replaceWarning: document.getElementById('replace-warning'),
     videoGroup:    document.getElementById('video-options'),
     removeVideos:  document.getElementById('opt-remove-videos'),
     videoCompression: document.getElementById('opt-video-compression'),
     removeVideosWarning: document.getElementById('remove-videos-warning'),
     ffmpegWarning: document.getElementById('ffmpeg-warning'),
   };
-}
-
-/** Return the currently-selected output mode ("copy" or "replace"). */
-function selectedOutputMode(radios) {
-  for (const r of radios) if (r.checked) return r.value;
-  return 'copy';
 }
 
 /** Wire up the options panel. Called once on init. */
@@ -109,17 +101,6 @@ export function initOptions() {
   if (e.useWebp && e.webpWarning) {
     e.useWebp.addEventListener('change', () => {
       e.webpWarning.style.display = e.useWebp.checked ? '' : 'none';
-    });
-  }
-
-  // Choosing "Replace the original file" shows a destructive-action warning.
-  if (e.outputMode && e.replaceWarning) {
-    e.outputMode.forEach((r) => {
-      r.addEventListener('change', () => {
-        const replace = selectedOutputMode(e.outputMode) === 'replace';
-        e.replaceWarning.style.display = replace ? '' : 'none';
-        state.options.replaceOriginal = replace;
-      });
     });
   }
 
@@ -416,7 +397,7 @@ export function readOptions() {
     removeFontTypefaces: (state.options.removeFontTypefaces || []).slice(),
     removeVideos: !!(e.removeVideos && e.removeVideos.checked),
     videoCompression: (e.videoCompression && e.videoCompression.value) || 'none',
-    replaceOriginal: selectedOutputMode(e.outputMode) === 'replace',
+    replaceOriginal: false, // web edition: the result is always downloaded
     perImageOverrides: { ...state.overrides },
   };
 }

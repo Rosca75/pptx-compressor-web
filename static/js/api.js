@@ -1,131 +1,216 @@
-// api.js — Wails binding wrappers for all Go backend methods.
+// api.js — HTTP wrappers for every backend endpoint (web edition).
 //
-// This is the ONLY file that calls window.go.main.App.*
-// All other modules import from here — never call Wails bindings directly.
+// This is the ONLY file that talks to the server. All other modules import
+// from here — never call fetch() or XMLHttpRequest directly elsewhere.
 //
-// Wails makes each public method on *App available as:
-//   window.go.main.App.MethodName(args...) → Promise
-//
-// The Go structs are serialised to/from JS objects using the `json:` tags
-// defined in types.go, so the field names below are camelCase.
-
-/** Helper: return the Wails App binding. */
-const GoApp = () => window.go.main.App;
+// Upstream (desktop) wrapped window.go.main.App.* Wails bindings; the web
+// edition calls same-origin /api/* endpoints instead. Function names are kept
+// where the call still exists, and the JSON returned has exactly the fields
+// the Wails bindings returned (the server reuses the upstream Go types).
+// The browser sends the session cookie automatically (credentials:
+// 'same-origin'), which is how the server knows whose files are whose.
 
 /**
- * Open the native file picker filtered to .pptx.
- * Wraps Go: SelectPptxFile() (string, error)
- * @returns {Promise<string>} chosen path, or "" if cancelled.
+ * Error thrown for a non-2xx answer. toString() is the server's message so
+ * existing `showToast('... failed: ' + e)` calls read naturally.
  */
-export function apiSelectPptxFile() {
-  return GoApp().SelectPptxFile();
+export class ApiError extends Error {
+  constructor(message, status, code, data) {
+    super(message);
+    this.status = status;   // HTTP status
+    this.code = code || ''; // server's machine-readable reason, e.g. "upload_missing"
+    this.data = data || {}; // full JSON body (e.g. { missing: [...] })
+  }
+  toString() {
+    return this.message;
+  }
+}
+
+/** Build an ApiError from a response status and its (maybe JSON) body text. */
+function errorFrom(status, text) {
+  let data = {};
+  try { data = JSON.parse(text); } catch (_) { /* not JSON */ }
+  const msg = data.error || (status === 413 ? 'The file is too large' : 'Server error (' + status + ')');
+  return new ApiError(msg, status, data.code, data);
+}
+
+/** fetch() a JSON endpoint. body (if any) is sent as JSON. */
+async function request(method, path, body) {
+  const init = {
+    method,
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  };
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let resp;
+  try {
+    resp = await fetch(path, init);
+  } catch (e) {
+    throw new ApiError('Cannot reach the server', 0, 'network');
+  }
+  const text = await resp.text();
+  if (!resp.ok) throw errorFrom(resp.status, text);
+  return text ? JSON.parse(text) : null;
 }
 
 /**
- * Inventory the media parts of a .pptx (read-only).
- * Wraps Go: AnalyzePptx(path string) AnalysisResult
- * @param {string} path - Absolute path of the .pptx.
- * @returns {Promise<Object>} AnalysisResult { path, media[], fonts[], fileBytes,
- *   totalBytes, estimatedBytes, imageBytes, videoBytes, fontBytes, otherBytes,
- *   videoCount, ffmpegAvailable, error }.
+ * Upload one file as multipart field "file" with upload progress.
+ * Uses XMLHttpRequest because fetch() cannot report upload progress.
+ * @returns {{promise: Promise<Object>, abort: Function}}
  */
-export function apiAnalyzePptx(path) {
-  return GoApp().AnalyzePptx(path || '');
+function uploadFile(url, file, onProgress) {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise((resolve, reject) => {
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.responseType = 'text';
+    if (onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) onProgress(ev.loaded, ev.total);
+      };
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(errorFrom(xhr.status, '')); }
+      } else {
+        reject(errorFrom(xhr.status, xhr.responseText));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError('Upload failed: cannot reach the server', 0, 'network'));
+    xhr.onabort = () => reject(new ApiError('Upload cancelled', 0, 'aborted'));
+    const form = new FormData();
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
+/** Start a browser download of a same-origin URL (the cookie is sent). */
+function download(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = ''; // the server's Content-Disposition names the file
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+// ---------------------------------------------------------------------------
+// Single file
+// ---------------------------------------------------------------------------
+
+/**
+ * Upload the chosen .pptx (replaces the session's previous one).
+ * POST /api/upload (multipart)
+ * @param {File} file
+ * @param {(loaded:number,total:number)=>void} [onProgress]
+ * @returns {{promise: Promise<{fileId:string,name:string,bytes:number}>, abort: Function}}
+ */
+export function apiUploadPptx(file, onProgress) {
+  return uploadFile('/api/upload', file, onProgress);
 }
 
 /**
- * Start a background compression run.
- * Wraps Go: StartCompression(req CompressionRequest) map[string]string
- * Returns immediately; poll apiGetProgress() for status.
- * @param {Object} req - CompressionRequest { path, options }.
+ * Inventory the media parts of the uploaded .pptx (read-only).
+ * POST /api/analyze {fileId} -> AnalysisResult { path (display name), media[],
+ *   fonts[], fileBytes, totalBytes, estimatedBytes, imageBytes, videoBytes,
+ *   fontBytes, otherBytes, videoCount, ffmpegAvailable, warnings[], error }.
+ */
+export function apiAnalyzePptx(fileId) {
+  return request('POST', '/api/analyze', { fileId: fileId || '' });
+}
+
+/**
+ * Start a background compression run. Returns immediately; poll
+ * apiGetProgress() for status.
+ * POST /api/compress/start {fileId, options}
  * @returns {Promise<Object>} { status, message }.
  */
 export function apiStartCompression(req) {
-  return GoApp().StartCompression(req);
+  return request('POST', '/api/compress/start', req);
 }
 
 /**
  * Poll the current compression job status.
- * Wraps Go: GetProgress() ProgressResult
- * @returns {Promise<Object>} ProgressResult { state, processedCount, totalCount, currentFile, bytesBefore, bytesAfter, outputPath, errors }.
+ * GET /api/compress/progress -> ProgressResult { state ("queued" while
+ *   waiting for a server slot), processedCount, totalCount, currentFile,
+ *   bytesBefore, bytesAfter, outputPath (file name), results[], errors[] }.
  */
 export function apiGetProgress() {
-  return GoApp().GetProgress();
+  return request('GET', '/api/compress/progress');
 }
 
 /**
- * Request cancellation of the running compression job.
- * Wraps Go: CancelCompression() map[string]string
- * @returns {Promise<Object>} { status }.
+ * Cancel the running job (single or batch).
+ * POST /api/cancel -> { status }.
  */
 export function apiCancelCompression() {
-  return GoApp().CancelCompression();
+  return request('POST', '/api/cancel', {});
 }
 
 /**
  * Fetch a base64 thumbnail of a single media part.
- * Wraps Go: GetImagePreview(partName string) string
- * Usage: img.src = "data:image/png;base64," + await apiGetImagePreview(name);
- * @param {string} partName - e.g. "ppt/media/image3.png".
- * @returns {Promise<string>} base64 string, or "" if unavailable.
+ * Usage: img.src = "data:image/jpeg;base64," + await apiGetImagePreview(name);
+ * GET /api/preview?part=… -> base64 string, or "" if unavailable.
  */
 export function apiGetImagePreview(partName) {
-  return GoApp().GetImagePreview(partName || '');
+  return request('GET', '/api/preview?part=' + encodeURIComponent(partName || ''));
 }
 
-/**
- * Reveal a produced file in the OS file manager.
- * Wraps Go: OpenOutputFolder(path string) error
- * @param {string} path - Path of the output .pptx.
- * @returns {Promise<void>}
- */
-export function apiOpenOutputFolder(path) {
-  return GoApp().OpenOutputFolder(path || '');
+/** Download the compressed deck (<name>_compressed.pptx). */
+export function apiDownloadResult() {
+  download('/api/compress/download');
 }
 
 // ---------------------------------------------------------------------------
-// Batch (folder) mode
+// Folder (batch) mode
 // ---------------------------------------------------------------------------
 
 /**
- * Open the native folder picker.
- * Wraps Go: SelectFolder() (string, error)
- * @returns {Promise<string>} chosen folder path, or "" if cancelled.
+ * Read-only preview of the decks in the chosen folder. Only names and sizes
+ * are sent; the server filters them with the desktop app's rules.
+ * POST /api/folder/scan {folder, recursive, files:[{path, bytes}]}
+ * @returns {Promise<Object>} FolderScanResult { folder, recursive, files[]
+ *   (folder-relative paths), count, totalBytes, overLimit, limit, error }.
  */
-export function apiSelectFolder() {
-  return GoApp().SelectFolder();
+export function apiScanFolder(folder, recursive, files) {
+  return request('POST', '/api/folder/scan', { folder: folder || '', recursive: !!recursive, files: files || [] });
 }
 
 /**
- * Read-only preview of the .pptx files in a folder.
- * Wraps Go: ScanFolder(path string, recursive bool) FolderScanResult
- * @param {string} path - Absolute folder path.
- * @param {boolean} recursive - Include subfolders.
- * @returns {Promise<Object>} FolderScanResult { folder, recursive, files[],
- *   count, totalBytes, overLimit, limit, error }.
+ * Upload one deck of the folder.
+ * POST /api/folder/upload?path=<relative path> (multipart)
+ * @returns {{promise: Promise<{path:string,bytes:number}>, abort: Function}}
  */
-export function apiScanFolder(path, recursive) {
-  return GoApp().ScanFolder(path || '', !!recursive);
+export function apiUploadBatchFile(file, relPath, onProgress) {
+  return uploadFile('/api/folder/upload?path=' + encodeURIComponent(relPath), file, onProgress);
 }
 
 /**
- * Start a background batch compression run over a folder.
- * Wraps Go: StartBatchCompression(req BatchCompressionRequest) map[string]string
- * Returns immediately; poll apiGetBatchProgress() for status.
- * @param {Object} req - BatchCompressionRequest { folder, recursive, outputMode, options }.
+ * Start a background batch run over the uploaded decks.
+ * POST /api/folder/start {recursive, outputMode ("copy"|"archive"), options, files[]}
+ * A 409 with code "upload_missing" lists decks to upload again (data.missing).
  * @returns {Promise<Object>} { status, message }.
  */
 export function apiStartBatchCompression(req) {
-  return GoApp().StartBatchCompression(req);
+  return request('POST', '/api/folder/start', req);
 }
 
 /**
- * Poll the current batch compression job status.
- * Wraps Go: GetBatchProgress() BatchProgressResult
- * @returns {Promise<Object>} BatchProgressResult { state, processedCount,
- *   totalCount, currentFile, bytesBefore, bytesAfter, outputMode, outputPath,
- *   results[], errors[] }.
+ * Poll the current batch job status.
+ * GET /api/folder/progress -> BatchProgressResult { state, processedCount,
+ *   totalCount, currentFile, bytesBefore, bytesAfter, outputMode,
+ *   outputPath (zip name), results[], errors[] }.
  */
 export function apiGetBatchProgress() {
-  return GoApp().GetBatchProgress();
+  return request('GET', '/api/folder/progress');
+}
+
+/** Download the batch result .zip. */
+export function apiDownloadBatch() {
+  download('/api/folder/download');
 }

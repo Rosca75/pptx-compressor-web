@@ -5,20 +5,28 @@
 // progress polling and report. The single-file modules (analyze.js, compress.js)
 // delegate here when state.mode === 'folder', so their own flows stay untouched.
 //
-// All Go calls go through api.js. All shared state lives in state.js.
+// Web edition: Open… uses the browser's folder picker (<input webkitdirectory>;
+// the browser asks the user to confirm the upload of N files). Scan sends only
+// the names and sizes to the server, which filters them with the desktop
+// app's rules. Compress uploads the decks one by one ("Uploading n/N" on the
+// progress bar; decks already uploaded for this folder are not sent again),
+// runs the batch, and downloads ONE .zip: "new copy" holds
+// <rel path>/<name>_compressed.pptx entries, "archive" the original names.
+//
+// All server calls go through api.js. All shared state lives in state.js.
 
 import { state } from './state.js';
 import {
-  apiSelectFolder,
   apiScanFolder,
+  apiUploadBatchFile,
   apiStartBatchCompression,
   apiGetBatchProgress,
-  apiCancelCompression,
-  apiOpenOutputFolder,
+  apiDownloadBatch,
 } from './api.js';
-import { showToast, showConfirm } from './components.js';
+import { showToast, showConfirm, showUploadProgress } from './components.js';
 import { setOptionsEnabled, readOptions, updateVideoOptions, syncConfigSections } from './options.js';
 import { formatBytes, formatSavings, escapeHtml } from './helpers.js';
+import { setUploadingUI } from './analyze.js';
 
 const POLL_MS = 500;
 
@@ -33,9 +41,12 @@ export function initBatch() {
     rec.addEventListener('change', () => {
       state.recursive = rec.checked;
       // Re-scan immediately so the summary reflects the new depth.
-      if (state.folderPath) onFolderScan();
+      if (state.folderName) onFolderScan();
     });
   }
+
+  const folderInput = document.getElementById('folder-input');
+  if (folderInput) folderInput.addEventListener('change', onFolderChosen);
 
   setMode('single'); // establish the initial UI.
 }
@@ -73,8 +84,13 @@ function setMode(mode) {
 
   // Reset selection + buttons for the new mode. With no selection in the new
   // mode, syncActionButtons() hides Analyze and Compress.
-  state.pptxPath = null;
-  state.folderPath = null;
+  state.pptxFile = null;
+  state.pptxName = null;
+  state.fileId = null;
+  state.folderName = null;
+  state.folderFiles = [];
+  state.batchUploaded = {};
+  state.batchUploadErrors = {};
   state.analysis = null;
   state.folderScan = null;
   document.getElementById('analyze-btn').disabled = true;
@@ -120,7 +136,7 @@ function setMode(mode) {
  * mode, a folder in Folder mode.
  */
 export function hasSelection() {
-  return state.mode === 'folder' ? !!state.folderPath : !!state.pptxPath;
+  return state.mode === 'folder' ? !!state.folderName : !!state.pptxFile;
 }
 
 /**
@@ -135,6 +151,10 @@ export function syncActionButtons() {
   const compressBtn = document.getElementById('compress-btn');
   if (analyzeBtn) analyzeBtn.style.display = show ? '' : 'none';
   if (compressBtn) compressBtn.style.display = show && !state.running ? '' : 'none';
+  // Web edition: no new selection or analysis while a deck is uploading.
+  const selectBtn = document.getElementById('select-btn');
+  if (selectBtn) selectBtn.disabled = state.uploading;
+  if (analyzeBtn) analyzeBtn.disabled = !show || state.uploading;
   // The Single/Folder switch is locked while a run is in progress and
   // unlocked again when it ends (done, cancelled or error).
   document.querySelectorAll('#mode-switch .mode-btn').forEach((b) => { b.disabled = state.running; });
@@ -150,35 +170,58 @@ function toggle(id, show) {
 // Folder selection + scan (delegated from analyze.js)
 // ---------------------------------------------------------------------------
 
-/** Open the native folder picker and store the chosen path. */
-export async function onFolderSelect() {
-  try {
-    const path = await apiSelectFolder();
-    if (!path) return; // cancelled
-    state.folderPath = path;
-    document.getElementById('pptx-path').value = path;
-    document.getElementById('analyze-btn').disabled = false;
-    document.getElementById('compress-btn').disabled = true;
-    state.folderScan = null;
-    state.overrides = {}; // never send per-image overrides with a batch
-    state.options.removeFontTypefaces = []; // ...nor one deck's font removals
-    syncActionButtons(); // a folder is now selected: reveal Analyze/Compress
-    clearBatchUI();
-  } catch (e) {
-    showToast('Could not open folder: ' + e, 'error');
-  }
+/** Open the browser's folder picker (handled by onFolderChosen). */
+export function onFolderSelect() {
+  const input = document.getElementById('folder-input');
+  if (input) input.click();
+}
+
+/**
+ * Store the folder chosen in the picker: its name and every file in it with
+ * its path relative to the folder (webkitRelativePath is
+ * "<folder>/<sub>/<file>"; the folder segment is dropped). Nothing is
+ * uploaded yet: the server only needs names and sizes to scan.
+ */
+function onFolderChosen(ev) {
+  const input = ev.target;
+  const files = Array.from(input.files || []);
+  input.value = ''; // so choosing the same folder again fires "change" again
+  if (!files.length) return; // cancelled, or an empty folder
+  const first = files[0].webkitRelativePath || files[0].name;
+  const folderName = first.split('/')[0] || 'folder';
+  state.folderName = folderName;
+  state.folderFiles = files.map((f) => {
+    const rel = (f.webkitRelativePath || f.name).split('/').slice(1).join('/') || f.name;
+    return { file: f, path: rel, bytes: f.size };
+  });
+  state.batchUploaded = {}; // a new folder: nothing of it is on the server yet
+  state.batchUploadErrors = {};
+  document.getElementById('pptx-path').value = folderName;
+  document.getElementById('compress-btn').disabled = true;
+  state.folderScan = null;
+  state.overrides = {}; // never send per-image overrides with a batch
+  state.options.removeFontTypefaces = []; // ...nor one deck's font removals
+  syncActionButtons(); // a folder is now selected: reveal Analyze/Compress
+  clearBatchUI();
 }
 
 /** Scan the selected folder and render the pre-run summary. */
 export async function onFolderScan() {
-  if (!state.folderPath) return;
+  if (!state.folderName) return;
   try {
-    const scan = await apiScanFolder(state.folderPath, state.recursive);
+    const listing = state.folderFiles.map((f) => ({ path: f.path, bytes: f.bytes }));
+    const scan = await apiScanFolder(state.folderName, state.recursive, listing);
     if (scan && scan.error) {
       showToast(scan.error, 'error');
       return;
     }
     state.folderScan = scan;
+    // The server forgets uploads that left the selection; mirror that.
+    const kept = {};
+    (scan.files || []).forEach((f) => {
+      if (state.batchUploaded[f.path] === f.bytes) kept[f.path] = f.bytes;
+    });
+    state.batchUploaded = kept;
     renderScan(scan);
     setOptionsEnabled(true);
     // Compress is only enabled when there is at least one file to work on.
@@ -224,7 +267,7 @@ function renderScan(scan) {
       const tr = document.createElement('tr');
       tr.dataset.path = f.path;
       tr.innerHTML =
-        '<td class="folder-path" title="' + escapeHtml(f.path) + '">' + escapeHtml(shortName(f.path, scan.folder)) + '</td>' +
+        '<td class="folder-path" title="' + escapeHtml(f.path) + '">' + escapeHtml(shortName(f.path)) + '</td>' +
         '<td class="num">' + formatBytes(f.bytes) + '</td>' +
         '<td class="folder-result" style="display:none"></td>';
       tbody.appendChild(tr);
@@ -235,13 +278,11 @@ function renderScan(scan) {
   if (typeof feather !== 'undefined') feather.replace();
 }
 
-/** Path relative to the scanned folder, for a compact display name. */
-function shortName(path, folder) {
-  if (folder && path.startsWith(folder)) {
-    let rel = path.slice(folder.length);
-    rel = rel.replace(/^[\\/]+/, '');
-    return rel || path;
-  }
+/**
+ * Path relative to the scanned folder, for a compact display name. (The web
+ * scan already returns folder-relative paths, so this is the path itself.)
+ */
+function shortName(path) {
   return path;
 }
 
@@ -249,7 +290,7 @@ function shortName(path, folder) {
 // Batch run (delegated from compress.js)
 // ---------------------------------------------------------------------------
 
-/** Read the selected output mode radio ("copy" | "replace" | "archive"). */
+/** Read the selected output mode radio ("copy" | "archive"). */
 function selectedOutputMode() {
   const r = document.querySelector('input[name="opt-output-mode"]:checked');
   return (r && r.value) || 'copy';
@@ -257,11 +298,10 @@ function selectedOutputMode() {
 
 /** Start a batch run for the scanned folder with the current options. */
 export function onBatchCompress() {
-  if (!state.folderPath || !state.folderScan) return;
-  const outputMode = selectedOutputMode();
+  if (!state.folderName || !state.folderScan) return;
+  const outputMode = selectedOutputMode() === 'archive' ? 'archive' : 'copy';
 
   const req = {
-    folder: state.folderPath,
     recursive: state.recursive,
     outputMode,
     options: readOptions(),
@@ -270,16 +310,7 @@ export function onBatchCompress() {
   const count = state.folderScan.count || 0;
   const start = () => startBatchRun(req);
 
-  // Replacing originals across many files has no undo — always confirm.
-  if (outputMode === 'replace') {
-    showConfirm(
-      'This will overwrite ' + count + ' original file' + (count === 1 ? '' : 's') +
-        ' with their compressed versions. Continue?',
-      start
-    );
-    return;
-  }
-  // Also confirm for very large folders even in non-destructive modes.
+  // Confirm for very large folders (uploading and compressing take a while).
   if (state.folderScan.overLimit) {
     showConfirm(
       'Compress all ' + count + ' files? This may take a while.',
@@ -290,17 +321,94 @@ export function onBatchCompress() {
   start();
 }
 
-/** Kick off the background batch job and begin polling. */
+/**
+ * Upload the decks the server does not have yet, then start the background
+ * batch job and begin polling. A deck that fails to upload is marked as an
+ * error in its row and left out of the run; the others continue.
+ */
 async function startBatchRun(req) {
+  prepareBatchRows();
+  state.batchUploadErrors = {};
   try {
-    prepareBatchRows();
-    await apiStartBatchCompression(req);
+    const paths = (state.folderScan.files || []).map((f) => f.path);
+    if (!(await uploadBatchFiles(paths))) return; // cancelled
+    let files = paths.filter((p) => !(p in state.batchUploadErrors));
+    if (!files.length) {
+      showToast('No file could be uploaded', 'error');
+      return;
+    }
+    try {
+      await apiStartBatchCompression({ ...req, files });
+    } catch (e) {
+      // The server lost some decks (idle session expired): upload them
+      // again once, then retry the start.
+      if (!e || e.code !== 'upload_missing') throw e;
+      (e.data.missing || []).forEach((p) => { delete state.batchUploaded[p]; });
+      if (!(await uploadBatchFiles(files))) return;
+      files = files.filter((p) => !(p in state.batchUploadErrors));
+      await apiStartBatchCompression({ ...req, files });
+    }
     setRunningUI(true);
     startPolling();
   } catch (e) {
     showToast('Could not start batch: ' + e, 'error');
     setRunningUI(false);
   }
+}
+
+/**
+ * Upload, one by one, every deck in paths that is not on the server yet,
+ * showing "Uploading n/N" on the progress bar. Failures are recorded in
+ * state.batchUploadErrors and shown in the file's row.
+ * @returns {Promise<boolean>} false when the user cancelled.
+ */
+async function uploadBatchFiles(paths) {
+  const byPath = {};
+  state.folderFiles.forEach((f) => { byPath[f.path] = f; });
+  const todo = paths.filter((p) => byPath[p] && state.batchUploaded[p] !== byPath[p].bytes);
+  if (!todo.length) return true;
+
+  const totalBytes = todo.reduce((n, p) => n + byPath[p].bytes, 0);
+  let doneBytes = 0;
+  setUploadingUI(true);
+  try {
+    for (let i = 0; i < todo.length; i++) {
+      const f = byPath[todo[i]];
+      const label = 'Uploading ' + (i + 1) + ' / ' + todo.length + ': ' + f.path.replace(/^.*\//, '') + '…';
+      const { promise, abort } = apiUploadBatchFile(f.file, f.path, (loaded) => {
+        const pct = totalBytes ? ((doneBytes + loaded) / totalBytes) * 100 : 0;
+        showUploadProgress(label, pct, (i + 1) + ' / ' + todo.length);
+      });
+      state.uploadAbort = abort;
+      showUploadProgress(label, totalBytes ? (doneBytes / totalBytes) * 100 : 0, (i + 1) + ' / ' + todo.length);
+      try {
+        await promise;
+        state.batchUploaded[f.path] = f.bytes;
+      } catch (e) {
+        if (e && e.code === 'aborted') {
+          showToast('Upload cancelled', 'error');
+          return false;
+        }
+        state.batchUploadErrors[f.path] = String(e);
+        markRowError(f.path, 'upload failed: ' + e);
+      }
+      doneBytes += f.bytes;
+    }
+    return true;
+  } finally {
+    setUploadingUI(false);
+  }
+}
+
+/** Show an error in one file row's Result cell. */
+function markRowError(path, message) {
+  const tr = document.querySelector('#folder-tbody tr[data-path="' + cssEscape(path) + '"]');
+  const cell = tr && tr.querySelector('.folder-result');
+  if (!cell) return;
+  cell.style.display = '';
+  cell.className = 'folder-result err';
+  cell.textContent = 'error';
+  cell.title = message;
 }
 
 /** Show the Result column and reset each row to a "queued" state. */
@@ -330,7 +438,10 @@ function startPolling() {
       if (p.state === 'done' || p.state === 'cancelled' || p.state === 'error') {
         stopPolling();
         setRunningUI(false);
-        if (p.state === 'done') renderBatchReport(p);
+        if (p.state === 'done') {
+          renderBatchReport(p);
+          if (p.outputPath) apiDownloadBatch(); // auto-download the .zip
+        }
         else if (p.state === 'cancelled') showToast('Batch cancelled', 'error');
         else if (p.state === 'error') showToast('Batch failed: ' + (p.errors || []).join('; '), 'error');
       }
@@ -363,10 +474,11 @@ function updateBatchProgressUI(p) {
   const pct = p.totalCount > 0 ? Math.round((p.processedCount / p.totalCount) * 100) : 0;
   document.getElementById('progress-fill').style.width = pct + '%';
 
+  // "queued": the server is busy with other users' jobs; this one waits.
   const current = (p.currentFile || '').replace(/^.*[\\/]/, '');
-  document.getElementById('progress-phase').textContent = current
-    ? 'Compressing ' + current + '…'
-    : 'Compressing files…';
+  document.getElementById('progress-phase').textContent = p.state === 'queued'
+    ? 'Waiting for the server…'
+    : current ? 'Compressing ' + current + '…' : 'Compressing files…';
 
   const saved = (p.bytesBefore || 0) - (p.bytesAfter || 0);
   const savedEl = document.getElementById('progress-saved');
@@ -414,13 +526,14 @@ function renderBatchReport(p) {
   const results = p.results || [];
   const done = results.filter((r) => r.state === 'done').length;
   const skipped = results.filter((r) => r.state === 'skipped').length;
-  const failed = results.filter((r) => r.state === 'error').length;
+  // Decks that could not even be uploaded count as failed too.
+  const failed = results.filter((r) => r.state === 'error').length +
+    Object.keys(state.batchUploadErrors || {}).length;
   const before = p.bytesBefore || 0;
   const after = p.bytesAfter || 0;
 
   const modeLabel = {
-    copy: 'copies written next to each original',
-    replace: 'originals replaced',
+    copy: 'compressed copies downloaded as one .zip',
     archive: 'all compressed files archived into one .zip',
   }[p.outputMode] || '';
 
@@ -436,17 +549,18 @@ function renderBatchReport(p) {
       (failed ? ' · <span class="err">' + failed + ' failed</span>' : '') +
       (modeLabel ? ' · ' + modeLabel : '') +
     '</div>' +
+    (p.outputPath ? '<p class="report-path">File: <code>' + escapeHtml(p.outputPath) + '</code></p>' : '') +
     '<div class="report-actions">' +
-      '<button class="btn btn-outline btn-sm" id="batch-open-output">' +
-      '<i data-feather="folder"></i> ' +
-      (p.outputMode === 'archive' ? 'Show archive' : 'Open folder') +
+      '<button class="btn btn-outline btn-sm" id="batch-download"' +
+      ' title="Download the .zip of compressed files again.">' +
+      '<i data-feather="download"></i> Download' +
       '</button></div>';
 
   card.style.display = '';
 
-  const openBtn = document.getElementById('batch-open-output');
-  if (openBtn && p.outputPath) {
-    openBtn.addEventListener('click', () => apiOpenOutputFolder(p.outputPath));
+  const downloadBtn = document.getElementById('batch-download');
+  if (downloadBtn && p.outputPath) {
+    downloadBtn.addEventListener('click', () => apiDownloadBatch());
   }
 
   if (typeof feather !== 'undefined') feather.replace();

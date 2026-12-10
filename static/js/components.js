@@ -57,3 +57,25 @@ export function showConfirm(message, onYes) {
     if (e.target === overlay) document.body.removeChild(overlay);
   });
 }
+
+/**
+ * Drive the top-bar progress bar for an upload (web edition: decks are
+ * uploaded before they can be analysed or compressed). Shows the bar,
+ * sets its fill to pct (0–100) and its labels. Hiding it again is done by
+ * the caller's running-UI toggle.
+ * @param {string} phase - Left label, e.g. "Uploading deck.pptx…".
+ * @param {number} pct - Fill percentage.
+ * @param {string} [counts] - Right label, e.g. "3 / 12" or "45%".
+ */
+export function showUploadProgress(phase, pct, counts) {
+  const section = document.getElementById('progress-section');
+  if (section) section.style.display = '';
+  const fill = document.getElementById('progress-fill');
+  if (fill) fill.style.width = Math.max(0, Math.min(100, Math.round(pct))) + '%';
+  const phaseEl = document.getElementById('progress-phase');
+  if (phaseEl) phaseEl.textContent = phase;
+  const saved = document.getElementById('progress-saved');
+  if (saved) saved.textContent = '';
+  const countsEl = document.getElementById('progress-counts');
+  if (countsEl) countsEl.textContent = counts || '';
+}

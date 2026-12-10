@@ -1,16 +1,20 @@
 // compress.js — Compression run + progress polling (StartX / GetProgress / Cancel).
 //
 // Wires the Compress and Cancel buttons. Compress builds a CompressionRequest
-// from the selected file + options, calls StartCompression, then polls
-// GetProgress every 500ms until the job reaches a terminal state.
+// from the uploaded file + options, calls StartCompression, then polls
+// GetProgress every 500ms until the job reaches a terminal state. When the
+// run is done the report is shown and the result downloads automatically
+// (the report also has a Download button). While the server is busy with
+// other users' jobs the run reports "queued" and the bar waits at 0%.
 
 import { state } from './state.js';
-import { apiStartCompression, apiGetProgress, apiCancelCompression } from './api.js';
+import { apiStartCompression, apiGetProgress, apiCancelCompression, apiDownloadResult } from './api.js';
 import { readOptions } from './options.js';
-import { showToast, showConfirm } from './components.js';
+import { showToast } from './components.js';
 import { renderReport } from './report.js';
 import { formatBytes } from './helpers.js';
 import { isFolderMode, onBatchCompress, syncActionButtons } from './batch.js';
+import { uploadSelectedFile } from './analyze.js';
 
 const POLL_MS = 500;
 
@@ -27,35 +31,41 @@ export function initCompress() {
 async function onCompress() {
   // Folder mode runs a batch instead (handled by batch.js).
   if (isFolderMode()) return onBatchCompress();
-  if (!state.pptxPath) return;
-
-  const req = { path: state.pptxPath, options: readOptions() };
-
-  // Replacing the original is destructive and has no undo — confirm first.
-  if (req.options.replaceOriginal) {
-    showConfirm(
-      'This will overwrite the original file with the compressed version. Continue?',
-      () => startRun(req)
-    );
-    return;
-  }
-  startRun(req);
+  if (!state.pptxFile) return;
+  startRun(readOptions());
 }
 
-/** Kick off the background job and begin polling for progress. */
-async function startRun(req) {
+/**
+ * Kick off the background job and begin polling for progress. The deck was
+ * uploaded by Analyze; if the server no longer has it (idle session expired,
+ * server restarted) it is uploaded again once and the start retried.
+ */
+async function startRun(options) {
   try {
-    await apiStartCompression(req);
+    if (!state.fileId) await uploadSelectedFile();
+    try {
+      await apiStartCompression({ fileId: state.fileId, options });
+    } catch (e) {
+      if (!e || e.code !== 'upload_missing') throw e;
+      await uploadSelectedFile();
+      await apiStartCompression({ fileId: state.fileId, options });
+    }
     setRunningUI(true);
     startPolling();
   } catch (e) {
-    showToast('Could not start compression: ' + e, 'error');
+    if (e && e.code === 'aborted') showToast('Upload cancelled', 'error');
+    else showToast('Could not start compression: ' + e, 'error');
     setRunningUI(false);
   }
 }
 
-/** Ask the backend to cancel the running job. */
+/** Ask the backend to cancel the running job (or abort an upload). */
 async function onCancel() {
+  // An upload in progress (single or folder mode) is aborted in the browser.
+  if (state.uploadAbort) {
+    state.uploadAbort();
+    return;
+  }
   try {
     await apiCancelCompression();
   } catch (e) {
@@ -76,7 +86,10 @@ function startPolling() {
       if (p.state === 'done' || p.state === 'cancelled' || p.state === 'error') {
         stopPolling();
         setRunningUI(false);
-        if (p.state === 'done') renderReport(p);
+        if (p.state === 'done') {
+          renderReport(p);
+          apiDownloadResult(); // auto-download; the report has a Download button too
+        }
         else if (p.state === 'cancelled') showToast('Compression cancelled', 'error');
         else if (p.state === 'error') showToast('Compression failed', 'error');
       }
@@ -111,10 +124,11 @@ function updateProgressUI(p) {
   document.getElementById('progress-fill').style.width = pct + '%';
 
   // Show the current file (trimmed of the ppt/media/ prefix) being processed.
+  // "queued": the server is busy with other users' jobs; this one waits.
   const current = (p.currentFile || '').replace(/^ppt\/media\//, '');
-  document.getElementById('progress-phase').textContent = current
-    ? 'Compressing ' + current + '…'
-    : 'Compressing…';
+  document.getElementById('progress-phase').textContent = p.state === 'queued'
+    ? 'Waiting for the server…'
+    : current ? 'Compressing ' + current + '…' : 'Compressing…';
 
   // Running bytes saved so far (before − after over processed parts).
   const saved = (p.bytesBefore || 0) - (p.bytesAfter || 0);
