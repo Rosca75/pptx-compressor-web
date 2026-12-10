@@ -1,0 +1,90 @@
+name: Deploy
+
+# Builds the container image, pushes it to Azure Container Registry and points
+# the App Service (Web App for Containers) at it.
+#
+# Triggers: pushing a version tag (git tag v1.2.0 && git push origin v1.2.0),
+# or a manual run (Actions > Deploy > Run workflow). To roll back, run it
+# manually and pick the previous tag in "Use workflow from".
+#
+# Azure resources are created outside this repository (see docs/DEPLOY.md).
+# Repository settings needed:
+#   secrets   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#             (an Entra app / managed identity with a GitHub OIDC federated
+#             credential; no client secret is stored)
+#   variables ACR_NAME, WEBAPP_NAME, RESOURCE_GROUP, [IMAGE_NAME]
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # OIDC token for azure/login
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'pptx-compressor-web' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Compute image tag
+        id: tag
+        run: |
+          # A tag run uses the tag (v1.2.0); a manual run on a branch uses
+          # "<branch>-<short sha>" so every image is traceable.
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="$(echo "${GITHUB_REF_NAME}" | tr '/' '-')-${GITHUB_SHA::7}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "image=${{ vars.ACR_NAME }}.azurecr.io/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in to ACR
+        run: az acr login --name "${{ vars.ACR_NAME }}"
+
+      # The Dockerfile runs go vet and go test; a failing test stops the deploy.
+      - name: Build and push image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${{ steps.tag.outputs.tag }}" \
+            -t "${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}" \
+            -t "${{ steps.tag.outputs.image }}:latest" .
+          docker push "${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}"
+          docker push "${{ steps.tag.outputs.image }}:latest"
+
+      - name: Deploy to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.WEBAPP_NAME }}
+          resource-group-name: ${{ vars.RESOURCE_GROUP }}
+          images: ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}
+
+      - name: Smoke test /healthz
+        run: |
+          host="$(az webapp show --name "${{ vars.WEBAPP_NAME }}" --resource-group "${{ vars.RESOURCE_GROUP }}" --query defaultHostName -o tsv)"
+          for i in $(seq 1 30); do
+            if curl -fsS "https://${host}/healthz"; then echo; echo "healthy: https://${host}"; exit 0; fi
+            sleep 10
+          done
+          echo "App did not become healthy within 5 minutes" >&2
+          exit 1
