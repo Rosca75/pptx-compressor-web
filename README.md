@@ -14,6 +14,27 @@ uses the same compression engine, copied verbatim (see [UPSTREAM.md](UPSTREAM.md
 behind a small Go web server, and is hosted on Azure App Service as a Linux
 container (see [docs/DEPLOY.md](docs/DEPLOY.md)).
 
+![Analysis of a deck: file composition, the Images tab with thumbnails and proposed actions, and the Configuration panel](docs/screenshots/analysis-images.png)
+
+---
+
+## Screenshots
+
+**Report after compression.** The result downloads automatically as
+`<name>_compressed.pptx`; the Download button fetches it again.
+
+![Compression report with before and after sizes per image and video](docs/screenshots/report.png)
+
+**Videos tab.** Per-video Compress / Skip / Remove choices, with the size
+estimate following the MP4 compression setting.
+
+![Videos tab with the video compression settings open](docs/screenshots/analysis-videos.png)
+
+**Folder mode.** Every deck of a folder (optionally with subfolders) is
+compressed and downloaded as one `.zip`.
+
+![Folder mode after a batch run, with per-file results and the batch report](docs/screenshots/folder.png)
+
 ---
 
 ## Why not just use PowerPoint's built-in compressor?
@@ -123,13 +144,13 @@ See [UPSTREAM.md](UPSTREAM.md).
 
 | Option | What it does |
 |---|---|
-| **Compression preset** | Light / Balanced / Aggressive — seeds defaults for the options below. |
+| **Compression preset** | Light / Balanced / Aggressive; seeds defaults for the options below. |
 | **JPEG quality** | Target quality (1–100) for JPEG re-encoding. |
 | **Max longest edge (px)** | Downscales images whose longest edge exceeds this. `0` = no downscaling. |
 | **Skip images under (KB)** | Ignores images smaller than this threshold. |
 | **Convert opaque PNG → JPEG** | Re-encodes fully-opaque PNGs as JPEG (usually much smaller). |
 | **Quantize transparent PNG** | Palette-quantizes PNGs that truly use transparency, keeping the alpha. |
-| **Output WebP** | Emits WebP instead of JPEG/PNG. **Opt-in** — see compatibility below. |
+| **Output WebP** | Emits WebP instead of JPEG/PNG. **Opt-in**: see compatibility below. |
 | **Remove unused media parts** | Drops images no slide references. |
 | **Fonts tab** | Tick the embedded font families to strip (viewers without them see a substitute). |
 | **Per-image / per-video Compress, Skip, Remove** | Override the plan for a single image or video from its table. |
@@ -161,4 +182,4 @@ The default JPEG/PNG output opens in all supported versions of PowerPoint.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

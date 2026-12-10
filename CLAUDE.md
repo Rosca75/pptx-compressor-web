@@ -1,4 +1,4 @@
-# CLAUDE.md — PPTX Compressor (web edition)
+# CLAUDE.md: PPTX Compressor (web edition)
 
 > This file is the single source of truth for Claude Code working on this project.
 > Read it fully before making any change. Follow every rule without exception.
@@ -21,8 +21,8 @@ is never modified** (the server only ever sees an uploaded copy).
 
 **Owner profile:**
 - Running on **Windows 11**, Go installed via `winget install GoLang.Go`
-- Comfortable with Python, TypeScript/JS, web frontends — **not a Go expert**
-- **Go code must be heavily commented** — explain every function and non-obvious block
+- Comfortable with Python, TypeScript/JS, web frontends; **not a Go expert**
+- **Go code must be heavily commented**: explain every function and non-obvious block
 - Prerequisites: Go 1.25+ (jpegli minimum). ffmpeg on PATH for MP4 compression
   (optional locally; always present in the container). Docker for image builds.
 - Run locally: `go run .` → <http://localhost:8080>
@@ -82,6 +82,7 @@ pptx-compressor-web/
 │   └── deploy.yml     tag v* / manual → ACR push → App Service deploy (OIDC)
 ├── docs/
 │   ├── DEPLOY.md              Hosting requirements for the platform team
+│   ├── screenshots/           README screenshots (regenerate after visible UI changes)
 │   └── WEB_MIGRATION_PLAN.md  The plan this repo was built from
 └── static/            Frontend (embedded via //go:embed all:static)
     ├── index.html  favicon.png
@@ -92,7 +93,7 @@ pptx-compressor-web/
 
 ---
 
-## 4. Architecture — Go HTTP server + browser
+## 4. Architecture: Go HTTP server + browser
 
 ```
 Browser (static/ UI, same look as the desktop app)
@@ -117,39 +118,52 @@ Go net/http server (stdlib only)
 - One job (single or batch) per session at a time. Across sessions, a
   semaphore (`MAX_CONCURRENT_JOBS`) limits analyses + compressions; a waiting
   job reports state `"queued"`.
+- Only POST requests create a session (at most 1000 live sessions, then 503).
+  A GET without a session is answered from an empty, unstored `Session`
+  (progress `"idle"`, preview `""`, download 404) and creates nothing.
+- The analysed deck is **not** kept in memory: Analyze drops the opened
+  package, and `GET /api/preview` reads the one requested `ppt/media/` part
+  from the uploaded file (at most 4 thumbnail decodes at a time, server-wide).
+- Swept sessions are marked `closed`; a request still holding one refuses to
+  store files (410) instead of recreating the deleted workspace.
+- Every error string leaves the server through `Session.scrub`, which strips
+  workspace paths (single: display name; batch: folder-relative path).
 
 ### API (frontend call in `api.js` → endpoint)
 
 | Upstream Wails method | `api.js` | Endpoint | Notes |
 |---|---|---|---|
-| `SelectPptxFile` | *(browser)* | — | hidden `#file-input` in `analyze.js` |
-| — | `apiUploadPptx(file, onProgress)` | `POST /api/upload` (multipart `file`) | → `{fileId, name, bytes}`; replaces the session's previous deck |
+| `SelectPptxFile` | *(browser)* | - | hidden `#file-input` in `analyze.js` |
+| - | `apiUploadPptx(file, onProgress)` | `POST /api/upload` (multipart `file`) | → `{fileId, name, bytes}`; replaces the session's previous deck |
 | `AnalyzePptx(path)` | `apiAnalyzePptx(fileId)` | `POST /api/analyze {fileId}` | upstream `AnalysisResult`; `path` = display name |
 | `StartCompression(req)` | `apiStartCompression({fileId, options})` | `POST /api/compress/start` | `replaceOriginal` forced false |
 | `GetProgress` | `apiGetProgress()` | `GET /api/compress/progress` | `outputPath` = file name only; extra state `"queued"` |
 | `CancelCompression` | `apiCancelCompression()` | `POST /api/cancel` | single or batch |
 | `GetImagePreview(part)` | `apiGetImagePreview(part)` | `GET /api/preview?part=…` | JSON string (base64) |
 | `OpenOutputFolder` | `apiDownloadResult()` | `GET /api/compress/download` | attachment `<name>_compressed.pptx` |
-| `SelectFolder` | *(browser)* | — | hidden `#folder-input` (`webkitdirectory`) in `batch.js` |
+| `SelectFolder` | *(browser)* | - | hidden `#folder-input` (`webkitdirectory`) in `batch.js` |
 | `ScanFolder(path, rec)` | `apiScanFolder(folder, recursive, files)` | `POST /api/folder/scan` | names + sizes only; upstream filters |
-| — | `apiUploadBatchFile(file, relPath, onProgress)` | `POST /api/folder/upload?path=…` | one request per deck |
+| - | `apiUploadBatchFile(file, relPath, onProgress)` | `POST /api/folder/upload?path=…` | one request per deck |
 | `StartBatchCompression(req)` | `apiStartBatchCompression(req)` | `POST /api/folder/start {recursive, outputMode, options, files}` | `copy` / `archive`; `replace` → 400; 409 `upload_missing` lists decks to re-upload |
 | `GetBatchProgress` | `apiGetBatchProgress()` | `GET /api/folder/progress` | relative paths only |
-| — | `apiDownloadBatch()` | `GET /api/folder/download` | the zip |
-| — | — | `GET /healthz` | App Service health check |
+| - | `apiDownloadBatch()` | `GET /api/folder/download` | the zip |
+| - | - | `GET /healthz` | App Service health check |
 
 Errors are JSON `{error, code}` with a 4xx/5xx status; `api.js` throws an
 `ApiError` whose `toString()` is the message. Codes the frontend acts on:
 `upload_missing` (re-upload once and retry), `aborted` (user cancelled an
-upload).
+upload). `session_expired` (410) means the session was swept mid-request.
 
-### Long-running work — Start / Progress / Cancel
+### Long-running work: Start / Progress / Cancel
 
 Same polling model as upstream: Start returns at once, the frontend polls
 progress every 500 ms, Cancel cancels the job's context (the pipeline stops
 between images and kills ffmpeg). When the state becomes `"done"` the report
 renders **and the result downloads automatically**; the report also has a
-**Download** button.
+**Download** button. Each poll checks after its `await` that its timer is still
+the live one, so overlapping polls never download twice. A poll that reads
+`"idle"` during a run means the server lost the session (restart or expiry):
+polling stops with a message.
 
 ### Configuration (env, all optional)
 
@@ -158,7 +172,7 @@ renders **and the result downloads automatically**; the report also has a
 `MAX_CONCURRENT_JOBS` 2 · `SESSION_TTL_MIN` 30 · `WORK_DIR` `<tmp>/pptxc` ·
 `COOKIE_SECURE` true. See `main.go` and `docs/DEPLOY.md`.
 
-### Input guards (`guards.go`) — run on every upload, before the engine
+### Input guards (`guards.go`): run on every upload, before the engine
 
 Body size cap (413) · `.pptx` name + ZIP magic (422) · zip-bomb guard: sum of
 declared uncompressed sizes from the central directory ≤ `MAX_UNCOMPRESSED_MB`
@@ -175,10 +189,10 @@ a foreign `Origin` are refused (403).
 
 Vanilla-JS ES modules under `static/js/`, CSS under `static/css/`,
 `index.html` loads `js/app.js` via `<script type="module">`. **Zero npm
-dependencies, no build step** — the corporate proxy blocks npm. Fonts (Inter
+dependencies, no build step**: the corporate proxy blocks npm. Fonts (Inter
 from Google Fonts) and feather icons (unpkg) load exactly as upstream.
 
-**`api.js` is the isolation layer** — it holds every `fetch()` /
+**`api.js` is the isolation layer**: it holds every `fetch()` /
 `XMLHttpRequest` to the server. No other module talks to the server directly.
 
 ### Web-only differences from the desktop UI (everything else is identical)
@@ -209,7 +223,7 @@ Adapted modules: `index.html`, `api.js`, `state.js`, `analyze.js`,
 
 ```
 static/js/
-├── app.js        Entry point — imports modules, wires init() on DOMContentLoaded
+├── app.js        Entry point: imports modules, wires init() on DOMContentLoaded
 ├── state.js      Shared state object (single source of truth)
 ├── api.js        All server calls: fetch()/XHR to same-origin /api/* (isolation layer)
 ├── helpers.js    Pure formatting utilities (formatBytes, formatSavings, ...)
@@ -225,9 +239,9 @@ static/js/
 └── report.js     Renders the before/after report card
 ```
 
-### UI layout — 3 zones (unchanged from upstream)
+### UI layout: 3 zones (unchanged from upstream)
 
-The Main Area is split into three tabs — **Images / Videos / Fonts** — above a
+The Main Area is split into three tabs (**Images / Videos / Fonts**) above a
 file-composition breakdown (images / videos / fonts / other). Each tab header
 shows that category's size and potential saving; an empty category's tab is
 greyed out. The **Videos tab** mirrors the Images tab (row checkboxes, bulk
@@ -300,11 +314,11 @@ em dashes in user-visible text.
    `jpegli`, `webp`, `golang.org/x/image` (as upstream). No Wails.
 6. **All backend calls go through `api.js` fetch helpers to same-origin
    `/api/*`.** No other module calls `fetch()` or `XMLHttpRequest`.
-7. **Asset paths have no `/static/` prefix.** `fs.Sub` strips it — a file at
+7. **Asset paths have no `/static/` prefix.** `fs.Sub` strips it: a file at
    `static/css/base.css` loads as `/css/base.css`.
 8. **`static/` is the active frontend directory.** There is no `frontend/` directory.
 9. **State lives in `state.js` only.** No shared module-level state elsewhere.
-   Server-side per-user state lives in `*Session` only — never in package
+   Server-side per-user state lives in `*Session` only, never in package
    globals (the upstream globals in `types.go` are for the upstream drivers).
 10. **Comment all Go code.** The owner is not a Go expert. Explain every
     non-obvious construct.

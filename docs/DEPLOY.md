@@ -1,4 +1,4 @@
-# DEPLOY.md — Hosting requirements (for the platform team)
+# DEPLOY.md: Hosting requirements (for the platform team)
 
 PPTX Compressor (web edition) runs as **one Linux container** on **Azure App
 Service (Web App for Containers)**, with its image in **Azure Container
@@ -69,7 +69,10 @@ repository holds the `Dockerfile`, the deploy workflow
   plus the decoded images being re-encoded. Plan roughly **2–3× the largest
   deck per concurrent job**, plus about 200 MB for the process. With the
   defaults (2 jobs, 500 MB decks) that is up to ~3.5 GB: P1v3 (8 GB) fits.
-  Lower `MAX_CONCURRENT_JOBS` or `MAX_UPLOAD_MB` on smaller plans.
+  Lower `MAX_CONCURRENT_JOBS` or `MAX_UPLOAD_MB` on smaller plans. Nothing
+  stays in RAM between requests: an analysed deck is released once the
+  analysis is returned, and thumbnails (at most 4 decoded at a time) are read
+  from the uploaded file on disk.
 - **Disk**: each session stores its uploads and its results under
   `/tmp/pptxc` (local container storage, not `/home`). A folder run stores the
   whole folder plus the result zip. Check the plan's local disk quota against

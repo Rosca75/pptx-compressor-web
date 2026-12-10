@@ -1,11 +1,11 @@
-# TESTING.md — PPTX Compressor (web edition)
+# TESTING.md: PPTX Compressor (web edition)
 
 Three layers:
 
-1. **Automated tests** — `go test ./...`, run by CI on every push/PR and inside
+1. **Automated tests**: `go test ./...`, run by CI on every push/PR and inside
    the Docker build (a failing test fails the image).
-2. **Local browser check** — the full UI against a local server or container.
-3. **Manual PowerPoint gate** — open downloaded outputs in PowerPoint on
+2. **Local browser check**: the full UI against a local server or container.
+3. **Manual PowerPoint gate**: open downloaded outputs in PowerPoint on
    Windows 11: **zero repair prompts**. Run before tagging a release.
 
 ---
@@ -100,3 +100,11 @@ Open each **downloaded** output in PowerPoint:
 
 **Release gate:** every produced file must open in PowerPoint with **zero
 repair prompts**.
+
+## README screenshots
+
+`docs/screenshots/*.png` are captured with Playwright (Chromium, 1280x800
+viewport, deviceScaleFactor 2) from a local server, with a single deck and a
+small folder of decks. Capture them again whenever the visible UI changes,
+and keep the same four views: Images tab with the Configuration panel, Videos
+tab, compression report, Folder mode after a batch run.
