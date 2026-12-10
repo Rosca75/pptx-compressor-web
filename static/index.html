@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PPTX Compressor</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/feather-icons"></script>
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/table.css">
+  <link rel="stylesheet" href="/css/components.css">
+</head>
+<body>
+
+<!-- 3-zone grid: top bar, main analysis area, right-hand configuration panel.
+     The "config-hidden" class (toggled by options.js from
+     state.configVisible) shrinks the panel column to zero width (with a short
+     slide transition) so the main area takes the full width. Hidden by
+     default; opened from the edge bar on the right (#config-edge). -->
+<div class="app-layout config-hidden" id="app-layout">
+
+  <!-- ===================================================================== -->
+  <!-- Zone B — Top Bar: file picker + primary actions + progress bar        -->
+  <!-- ===================================================================== -->
+  <div class="topbar">
+    <div class="topbar-row">
+      <span class="topbar-logo" title="PPTX Compressor"><i data-feather="minimize-2"></i> <span class="topbar-logo-text">PPTX Compressor</span></span>
+
+      <!-- Mode switch: compress a single file, or every .pptx in a folder. -->
+      <div class="mode-switch" id="mode-switch"
+           title="Single file compresses one .pptx. Folder scans a directory and applies the same settings to every PowerPoint file it finds.">
+        <button type="button" class="mode-btn active" data-mode="single" id="mode-btn-single">
+          <i data-feather="file"></i> Single file
+        </button>
+        <button type="button" class="mode-btn" data-mode="folder" id="mode-btn-folder">
+          <i data-feather="folder"></i> Folder
+        </button>
+      </div>
+
+      <!-- File / folder picker: shows the selected path. The batch-only
+           "Include subfolders" checkbox sits INSIDE the input row (not under
+           it), so the top bar keeps the same height in both modes. -->
+      <div class="topbar-field topbar-file">
+        <label for="pptx-path" id="path-label">PowerPoint file</label>
+        <div class="input-group">
+          <input type="text" id="pptx-path" placeholder="Select a .pptx file…" readonly
+                 title="The PowerPoint file you want to shrink. It is only read: the compressed result is downloaded as a separate copy and your original is never changed.">
+          <button class="btn btn-outline btn-sm" id="select-btn"
+                  title="Choose a .pptx file to compress. It is uploaded when you click Analyze; your original is never changed.">
+            <i data-feather="folder"></i> Open…
+          </button>
+          <!-- Web edition: the browser's own pickers, opened by Open… (one for
+               a single .pptx, one for a whole folder in Folder mode). -->
+          <input type="file" id="file-input" hidden
+                 accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation">
+          <input type="file" id="folder-input" hidden webkitdirectory multiple>
+          <!-- Batch-only: include subfolders in the scan. -->
+          <label class="recursive-label" id="recursive-label" style="display:none"
+                 title="When ticked, the scan also looks inside every subfolder, not just the folder you chose.">
+            <input type="checkbox" id="opt-recursive">
+            Include subfolders
+          </label>
+        </div>
+      </div>
+
+      <!-- Primary actions. Analyze and Compress stay hidden until a file (or a
+           folder, in Folder mode) has been selected; see syncActionButtons()
+           in batch.js. -->
+      <div class="topbar-buttons">
+        <button class="btn btn-primary" id="analyze-btn" disabled style="display:none"
+                title="Inspect the file without changing it: list every image, video and embedded font, show where the file's size comes from, and estimate how much each could be shrunk.">
+          <i data-feather="search"></i> <span id="analyze-btn-label">Analyze</span>
+        </button>
+        <button class="btn btn-primary" id="compress-btn" disabled style="display:none"
+                title="Recompress the file with the current configuration. Only images that actually get smaller are re-encoded; everything else is copied through untouched.">
+          <i data-feather="minimize-2"></i> Compress
+        </button>
+        <button class="btn btn-danger" id="cancel-btn" style="display:none"
+                title="Stop the upload or compression in progress. The partly-written output is discarded; your original file is never affected.">
+          <i data-feather="x-circle"></i> Cancel
+        </button>
+      </div>
+    </div>
+
+    <!-- Progress bar (visible during a compression run) -->
+    <div class="progress-section" id="progress-section" style="display:none">
+      <div class="progress-header">
+        <span id="progress-phase">Compressing…</span>
+        <span class="progress-meta">
+          <span id="progress-saved"></span>
+          <span id="progress-counts">0 / 0</span>
+        </span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- Zone D — Main Area: file composition + Images/Videos/Fonts tabs        -->
+  <!-- ===================================================================== -->
+  <div class="main-area">
+    <div id="results-area">
+      <!-- Empty state before any analysis -->
+      <div class="empty-state" id="empty-state">
+        <div class="empty-icon"><i data-feather="image"></i></div>
+        <p>Open a <strong>.pptx</strong> file, then click <strong>Analyze</strong>.</p>
+      </div>
+
+      <!-- Analysis view: a "where are the bytes" breakdown plus one tab per
+           category. Shown after a successful analysis; hidden while the report
+           card is visible. Populated by tabs.js / table.js / videos.js /
+           fonts.js. -->
+      <div id="analysis-view" style="display:none">
+
+        <!-- Non-fatal notices about the package (e.g. parts whose stored ZIP
+             checksum is stale). Filled in by tabs.js from
+             AnalysisResult.warnings; stays hidden for a healthy deck. -->
+        <div class="analysis-warnings" id="analysis-warnings" style="display:none"></div>
+
+        <!-- File-composition breakdown (images / videos / fonts / other). -->
+        <div class="composition" id="composition"
+             title="How the file's total size is split between images, videos, embedded fonts and everything else, so you can see which category is worth compressing.">
+          <div class="composition-head">
+            <span class="composition-title">File composition</span>
+            <span class="composition-total" id="composition-total"></span>
+          </div>
+          <div class="composition-bar" id="composition-bar"></div>
+          <div class="composition-legend" id="composition-legend"></div>
+        </div>
+
+        <!-- Category tabs. A tab is greyed out when its category is empty.
+             The configuration panel adapts to the active tab (see
+             syncConfigSections in options.js). -->
+        <div class="tab-bar" id="tab-bar">
+          <button class="tab-btn" data-tab="images" id="tab-btn-images"
+                  title="Images are the main compression target: they are recompressed (and optionally downscaled or converted to a lighter format). Shows the image count, their total size and the estimated saving.">
+            <span class="tab-name">Images</span>
+            <span class="tab-meta" id="tab-meta-images">-</span>
+          </button>
+          <button class="tab-btn" data-tab="videos" id="tab-btn-videos"
+                  title="Videos are often the biggest single chunk of a deck. They can be replaced with a tiny placeholder or recompressed with ffmpeg: the configuration panel sets the default, and each video can be set to Compress, Skip or Remove. Shows the video count, their total size and the estimated saving.">
+            <span class="tab-name">Videos</span>
+            <span class="tab-meta" id="tab-meta-videos">-</span>
+          </button>
+          <button class="tab-btn" data-tab="fonts" id="tab-btn-fonts"
+                  title="Embedded fonts travel inside the file and are stored uncompressed. They can't be shrunk, only removed. Shows how many families are embedded and how much space removing them would free.">
+            <span class="tab-name">Fonts</span>
+            <span class="tab-meta" id="tab-meta-fonts">-</span>
+          </button>
+        </div>
+
+        <!-- Images panel -->
+        <div class="tab-panel" id="panel-images">
+          <!-- Bulk-action bar: always shown above the images table. It has two
+               states stacked in the same grid cell (so its height never
+               changes): quick actions when nothing is ticked, and the
+               selection controls once one or more rows are ticked. Wired in
+               table.js (updateBulkBar / wireBulkControls). -->
+          <div class="bulk-actions" id="bulk-actions" style="display:none">
+            <div class="bulk-state" id="bulk-quick">
+              <span class="bulk-label">Quick actions</span>
+              <button class="btn btn-outline btn-sm" data-quick="skip-all"
+                      title="Set every image to Skip (kept exactly as it is).">Skip all</button>
+              <button class="btn btn-outline btn-sm" data-quick="compress-all"
+                      title="Set every image back to Compress (the default) and clear all Skip/Remove overrides.">Compress all</button>
+              <button class="btn btn-outline btn-sm" data-quick="skip-under-1mb"
+                      title="Set images smaller than 1 MB to Skip. Other images keep their current setting.">Skip &lt; 1 MB</button>
+              <button class="btn btn-outline btn-sm" data-quick="skip-under-500kb"
+                      title="Set images smaller than 500 KB to Skip. Other images keep their current setting.">Skip &lt; 500 KB</button>
+              <button class="btn btn-outline btn-sm" data-quick="compress-layout"
+                      title="Set images used on a layout or master (but on no slide) to Compress. Other images keep their current setting.">Compress layout images only</button>
+            </div>
+            <div class="bulk-state inactive" id="bulk-selection">
+              <span class="bulk-count" id="bulk-count">0 selected</span>
+              <label class="bulk-field"
+                     title="Set the same handling on every ticked image. Compress = let the app choose the best compression; Skip = keep the image as it is; Remove = delete the image bytes.">
+                Set override
+                <select id="bulk-override">
+                  <option value="auto">Compress</option>
+                  <option value="skip">Skip</option>
+                  <option value="remove">Remove</option>
+                </select>
+              </label>
+              <button class="btn btn-primary btn-sm" id="bulk-apply"
+                      title="Apply the chosen handling to all ticked images.">Apply to selected</button>
+              <button class="btn btn-outline btn-sm" id="bulk-clear"
+                      title="Untick every image.">Clear selection</button>
+            </div>
+          </div>
+
+          <!-- Analysis table (populated by table.js after analysis) -->
+          <table class="media-table" id="media-table" style="display:none">
+            <thead>
+              <tr>
+                <th class="select-col"><input type="checkbox" id="select-all" title="Tick every image, so you can set one handling for all of them at once."></th>
+                <th title="A thumbnail of the image so you can recognise it.">Preview</th>
+                <th class="sortable" data-sort="partName" title="The image's internal name inside the .pptx archive. Click to sort by name.">Part</th>
+                <th class="sortable" data-sort="format" title="The image's current file format (JPEG, PNG, …). An opaque PNG can often be converted to a much smaller JPEG. Click to sort.">Format</th>
+                <th class="sortable" data-sort="pixels" title="The image's real pixel size. Images far larger than they appear on the slide are prime candidates for downscaling. Click to sort by pixel count.">Dimensions</th>
+                <th class="sortable num" data-sort="bytes" title="How much space this image takes up in the file today. Click to sort; the biggest images give the biggest savings.">Size</th>
+                <th class="sortable" data-sort="hasAlpha" title="Whether the image has real transparency. Fully-opaque images can be converted to JPEG; transparent ones must stay PNG or WebP. Click to sort.">Alpha</th>
+                <th class="sortable" data-sort="usedOnSlide" title="Where the image is used: on a slide, only on a layout/master, or nowhere. Unused images can be dropped entirely. Click to sort.">Usage</th>
+                <th title="What the app will do to this image with the current configuration, e.g. recompress, convert to JPEG, downscale, or keep as-is.">Proposed action</th>
+                <th class="sortable num" data-sort="estimatedBytes" title="The estimated size of this image after compression, and the saving versus today. Click to sort by projected size.">Est. size</th>
+                <th title="Override the decision for this one image. Compress = let the app choose; Skip = keep it unchanged; Remove = delete it from the file.">Override</th>
+              </tr>
+            </thead>
+            <tbody id="media-tbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Videos panel: one row per video part with a per-video choice
+             (Compress / Skip / Remove), mirroring the Images panel. The
+             configuration panel's "Video compression settings" section
+             (remove / MP4 compression) is the default that "Compress"
+             follows. Wired in videos.js. -->
+        <div class="tab-panel" id="panel-videos" style="display:none">
+          <!-- Bulk-action bar for videos: same two stacked states as the
+               images bar (quick actions / selection controls). -->
+          <div class="bulk-actions" id="video-bulk-actions" style="display:none">
+            <div class="bulk-state" id="video-bulk-quick">
+              <span class="bulk-label">Quick actions</span>
+              <button class="btn btn-outline btn-sm" data-video-quick="skip-all"
+                      title="Set every video to Skip (kept exactly as it is).">Skip all</button>
+              <button class="btn btn-outline btn-sm" data-video-quick="compress-all"
+                      title="Set every video back to Compress (the default): each video follows the video settings in the Configuration panel.">Compress all</button>
+              <button class="btn btn-outline btn-sm" data-video-quick="remove-all"
+                      title="Set every video to Remove: each one is replaced with a tiny placeholder and can no longer be played.">Remove all</button>
+            </div>
+            <div class="bulk-state inactive" id="video-bulk-selection">
+              <span class="bulk-count" id="video-bulk-count">0 selected</span>
+              <label class="bulk-field"
+                     title="Set the same handling on every ticked video. Compress = follow the video settings in the Configuration panel; Skip = keep the video as it is; Remove = replace it with a tiny placeholder.">
+                Set override
+                <select id="video-bulk-override">
+                  <option value="auto">Compress</option>
+                  <option value="skip">Skip</option>
+                  <option value="remove">Remove</option>
+                </select>
+              </label>
+              <button class="btn btn-primary btn-sm" id="video-bulk-apply"
+                      title="Apply the chosen handling to all ticked videos.">Apply to selected</button>
+              <button class="btn btn-outline btn-sm" id="video-bulk-clear"
+                      title="Untick every video.">Clear selection</button>
+            </div>
+          </div>
+
+          <table class="media-table" id="videos-table" style="display:none">
+            <thead>
+              <tr>
+                <th class="select-col"><input type="checkbox" id="videos-select-all" title="Tick every video, so you can set one handling for all of them at once."></th>
+                <th title="The video's internal name inside the .pptx archive.">Part</th>
+                <th title="The video's container format. Only MP4 videos can be compressed; any video can be removed.">Format</th>
+                <th class="num" title="How much space this video takes up in the file today.">Size</th>
+                <th title="Where the video is used: on a slide, only on a layout/master, or nowhere.">Usage</th>
+                <th title="What the app will do to this video with its current choice and the video settings in the Configuration panel.">Proposed action</th>
+                <th class="num" title="The estimated size of this video afterwards, and the saving versus today.">Est. size</th>
+                <th title="Override the decision for this one video. Compress = follow the Configuration panel; Skip = keep it unchanged; Remove = replace it with a tiny placeholder.">Override</th>
+              </tr>
+            </thead>
+            <tbody id="videos-tbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Fonts panel: per-font selection (populated by fonts.js). -->
+        <div class="tab-panel" id="panel-fonts" style="display:none">
+          <label class="checkbox-label fonts-selectall"
+                 title="Embedded fonts are stored uncompressed and cannot be shrunk, only removed. Tick every family for removal at once; any font not installed on the viewer's computer will be substituted, so text may look different.">
+            <input type="checkbox" id="fonts-select-all" disabled>
+            Select all
+          </label>
+          <div id="fonts-list"
+               title="Embedded fonts cannot be shrunk, only removed. Tick the fonts you do not need travelling inside the file."></div>
+          <p class="option-warning" id="strip-fonts-warning" style="display:none">
+            <i data-feather="alert-triangle"></i>
+            Viewers without these fonts installed will see a substitute.
+          </p>
+        </div>
+      </div>
+
+      <!-- Before/after report (shown when a run completes) -->
+      <div class="report-card" id="report-card" style="display:none">
+        <!-- rendered by report.js -->
+      </div>
+
+      <!-- ================================================================= -->
+      <!-- Folder (batch) view — shown in Folder mode instead of the single-  -->
+      <!-- file analysis. Populated by batch.js.                              -->
+      <!-- ================================================================= -->
+      <div id="folder-view" style="display:none">
+        <!-- Pre-run summary: file count + total size. -->
+        <div class="folder-summary" id="folder-summary"></div>
+
+        <!-- Soft over-limit warning (many files); the user can proceed anyway. -->
+        <div class="folder-warning" id="folder-warning" style="display:none"></div>
+
+        <!-- The list of decks discovered by the scan. -->
+        <table class="media-table" id="folder-table" style="display:none">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th class="num">Size</th>
+              <th id="folder-result-head" style="display:none">Result</th>
+            </tr>
+          </thead>
+          <tbody id="folder-tbody"></tbody>
+        </table>
+
+        <!-- Batch before/after report (shown when a batch run completes). -->
+        <div class="report-card" id="batch-report-card" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- Zone C — Configuration Panel (right side, hidden by default)          -->
+  <!--                                                                       -->
+  <!-- Three sections; options.js (syncConfigSections) shows the ones that   -->
+  <!-- match the active main-area tab:                                       -->
+  <!--   Images tab / no analysis / Folder mode -> General + Image           -->
+  <!--   Videos tab -> General + Video                                       -->
+  <!--   Fonts tab  -> General only                                          -->
+  <!-- Element IDs are unchanged so the options.js wiring keeps working.     -->
+  <!-- ===================================================================== -->
+  <!-- Edge bar ("window blind"): shows / hides the Configuration panel.
+       Sits in the main grid cell, against its right edge, so it follows the
+       panel's left edge when the panel is open. Nearly invisible until the
+       mouse comes close to the right border (options.js adds .edge-near).
+       The two icon sets are swapped in CSS from aria-expanded. -->
+  <button type="button" class="config-edge" id="config-edge"
+          aria-controls="options-panel" aria-expanded="false"
+          title="Show configuration" aria-label="Show configuration">
+    <span class="config-edge-handle" aria-hidden="true">
+      <i data-feather="sliders" class="config-edge-sliders"></i>
+      <span class="config-edge-icon-open"><i data-feather="chevron-left"></i></span>
+      <span class="config-edge-icon-close"><i data-feather="chevron-right"></i></span>
+    </span>
+  </button>
+
+  <div class="options-panel" id="options-panel">
+    <div class="panel-header">
+      <span>Configuration</span>
+      <button type="button" class="icon-btn icon-btn-plain" id="config-close"
+              title="Hide configuration">
+        <i data-feather="x"></i>
+      </button>
+    </div>
+
+    <!-- ================= Section: General settings ================= -->
+    <section class="config-section" id="config-general">
+      <h3 class="config-section-heading">
+        <button type="button" class="config-section-toggle" id="config-general-toggle"
+                data-section="general" aria-expanded="false" aria-controls="config-general-body">
+          <span>General settings</span>
+          <i data-feather="chevron-down" class="config-section-chevron"></i>
+        </button>
+      </h3>
+      <!-- Collapsed by default (hidden); options.js toggles it. -->
+      <div class="config-section-body" id="config-general-body" hidden>
+
+      <!-- Group: output file. Web edition: the result is always downloaded
+           ("Replace the original file" does not exist on the web). -->
+      <div class="option-group">
+        <div class="option-label">Output file</div>
+        <label class="radio-label"
+               title="Download the compressed result as a new file whose name ends in _compressed. In Folder mode, one .zip holds a _compressed copy of every deck, in its subfolder. Your originals are never changed.">
+          <input type="radio" name="opt-output-mode" value="copy" checked disabled>
+          Create a new copy
+        </label>
+        <label class="radio-label" id="output-archive-label" style="display:none"
+               title="Folder mode only: download one .zip holding every compressed deck under its original name and subfolder. Your original files are never changed.">
+          <input type="radio" name="opt-output-mode" value="archive" disabled>
+          Archive all into one .zip
+        </label>
+      </div>
+
+      <!-- Group: cleanup -->
+      <div class="option-group">
+        <div class="option-label">Cleanup</div>
+        <label class="checkbox-label"
+               title="Delete images and other media stored in the file but not referenced by any slide, layout or master (leftovers from earlier edits). Free space with no visible effect on the deck.">
+          <input type="checkbox" id="opt-remove-unused-media" checked disabled>
+          Remove unused media parts
+        </label>
+      </div>
+      </div>
+    </section>
+
+    <!-- ============ Section: Image compression settings ============ -->
+    <section class="config-section" id="config-images">
+      <h3 class="config-section-heading">
+        <button type="button" class="config-section-toggle" id="config-images-toggle"
+                data-section="images" aria-expanded="false" aria-controls="config-images-body" title="Per-image Compress/Skip/Remove overrides are set from the Images table. Tick several rows to apply one override to all of them.">
+          <span>Image compression settings</span>
+          <i data-feather="chevron-down" class="config-section-chevron"></i>
+        </button>
+      </h3>
+      <!-- Collapsed by default (hidden); options.js toggles it. -->
+      <div class="config-section-body" id="config-images-body" hidden>
+
+      <!-- Group: preset (only seeds the image settings below) -->
+      <div class="option-group"
+           title="A one-click starting point for the image settings below. Light = near-original quality, smaller saving; Balanced = strong saving with little visible change (recommended); Aggressive = smallest file, some quality loss. You can fine-tune any setting afterwards.">
+        <label class="option-label" for="opt-preset">Compression preset</label>
+        <select id="opt-preset" disabled>
+          <option value="light">Light</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="aggressive">Aggressive</option>
+        </select>
+      </div>
+
+      <!-- Group: JPEG quality -->
+      <div class="option-group"
+           title="How much detail to keep when saving photos as JPEG. Lower numbers make smaller files but can show blocky artefacts. Around 80 is usually indistinguishable from the original.">
+        <label class="option-label" for="opt-jpeg-quality">JPEG quality</label>
+        <div class="range-group">
+          <input type="range" id="opt-jpeg-quality" min="1" max="100" value="82" disabled>
+          <span class="range-value" id="opt-jpeg-quality-value">82</span>
+        </div>
+      </div>
+
+      <!-- Group: max longest edge -->
+      <div class="option-group"
+           title="Cap the longest side of every image, in pixels. Any bigger image is scaled down, often the single biggest saving for camera photos. 0 = no limit.">
+        <label class="option-label" for="opt-max-edge">Max longest edge (px, 0 = no limit)</label>
+        <input type="number" id="opt-max-edge" value="0" min="0" disabled>
+      </div>
+
+      <!-- Group: resize to on-slide size (smart resize by usage) -->
+      <div class="option-group">
+        <label class="checkbox-label"
+               title="Downscale each image to the pixels it actually needs at the size it is shown on the slide: often a big saving with no visible quality loss. Never upscales; images whose slide size can't be determined fall back to the max-edge cap.">
+          <input type="checkbox" id="opt-resize-to-display" disabled>
+          Resize images to on-slide size
+        </label>
+        <label class="option-label" for="opt-display-dpi"
+               title="The pixel density to keep when resizing to the on-slide size. Higher DPI keeps more detail (better for printing) but saves less; lower DPI saves more and is fine on screen.">Target quality</label>
+        <select id="opt-display-dpi" disabled
+                title="The pixel density to keep when resizing to the on-slide size. Only used when 'Resize images to on-slide size' is ticked.">
+          <option value="300">Large (300 DPI)</option>
+          <option value="220">Print (220 DPI)</option>
+          <option value="150" selected>Balanced (150 DPI)</option>
+          <option value="96">Screen only (96 DPI)</option>
+        </select>
+      </div>
+
+      <!-- Group: minimum size threshold -->
+      <div class="option-group"
+           title="Ignore images smaller than this. Tiny images (icons, logos) barely shrink and aren't worth re-encoding.">
+        <label class="option-label" for="opt-min-size">Skip images under (KB)</label>
+        <input type="number" id="opt-min-size" value="20" min="0" disabled>
+      </div>
+
+      <!-- Group: format decisions -->
+      <div class="option-group">
+        <div class="option-label">Format decisions</div>
+        <label class="checkbox-label"
+               title="Photos saved as PNG with no transparency are far larger than needed. Converting them to JPEG typically cuts their size dramatically. Only images with no real transparency are converted.">
+          <input type="checkbox" id="opt-convert-opaque-png" checked disabled>
+          Convert opaque PNG to JPEG
+        </label>
+        <label class="checkbox-label"
+               title="Reduce transparent PNGs (logos, screenshots, diagrams) to a smaller colour palette. Shrinks them while keeping transparency; best for flat graphics.">
+          <input type="checkbox" id="opt-quantize-transparent-png" checked disabled>
+          Quantize transparent PNG (palette)
+        </label>
+        <label class="checkbox-label"
+               title="Save images as WebP, usually smaller than both JPEG and PNG. Off by default because only PowerPoint in Microsoft 365 version 2402 or later can open WebP images.">
+          <input type="checkbox" id="opt-use-webp" disabled>
+          Output WebP (M365 2402+ only)
+        </label>
+        <p class="option-warning" id="webp-warning" style="display:none">
+          <i data-feather="alert-triangle"></i>
+          Older PowerPoint versions cannot display WebP images.
+        </p>
+      </div>
+      </div>
+    </section>
+
+    <!-- ============ Section: Video compression settings ============ -->
+    <!-- Shown only while the Videos tab is active. The controls are wired in
+         options.js (updateVideoOptions); they stay disabled when the deck has
+         no videos, and MP4 compression also needs ffmpeg. -->
+    <section class="config-section" id="config-videos" style="display:none">
+      <h3 class="config-section-heading">
+        <button type="button" class="config-section-toggle" id="config-videos-toggle"
+                data-section="videos" aria-expanded="false" aria-controls="config-videos-body">
+          <span>Video compression settings</span>
+          <i data-feather="chevron-down" class="config-section-chevron"></i>
+        </button>
+      </h3>
+      <!-- Collapsed by default (hidden); options.js toggles it. -->
+      <div class="config-section-body" id="config-videos-body" hidden>
+      <div class="option-group" id="video-options">
+        <label class="checkbox-label"
+               title="Strip out the video files and drop in a tiny placeholder instead. The largest possible saving on video-heavy decks, but the videos can no longer be played; only their preview image remains.">
+          <input type="checkbox" id="opt-remove-videos" disabled>
+          Remove videos
+        </label>
+        <label class="option-label" for="opt-video-compression"
+               title="Re-encode the MP4 videos to a smaller size while keeping them playable. Higher levels shrink more but visibly lower the quality. Requires ffmpeg; disabled if 'Remove videos' is ticked.">MP4 video compression</label>
+        <select id="opt-video-compression" disabled
+                title="How hard to compress the videos, from 'Light' (barely noticeable) to 'Extreme' (smallest file, clearly lower quality). 'None' keeps the videos untouched.">
+          <option value="none" selected>None (keep videos as-is)</option>
+          <option value="light">Light: near-original quality</option>
+          <option value="balanced">Balanced: capped at 720p-class</option>
+          <option value="aggressive">Aggressive: smaller, visible loss</option>
+          <option value="extreme">Extreme: smallest, low quality</option>
+        </select>
+        <p class="option-warning" id="remove-videos-warning" style="display:none">
+          <i data-feather="alert-triangle"></i>
+          Videos become non-playable placeholders.
+        </p>
+        <p class="option-warning" id="ffmpeg-warning" style="display:none"
+           title="ffmpeg is not installed on the server, so MP4 compression is unavailable. Removing videos still works without it.">
+          <i data-feather="alert-triangle"></i>
+          ffmpeg not found: MP4 compression unavailable.
+        </p>
+      </div>
+      </div>
+    </section>
+  </div>
+
+</div>
+
+<div id="toast-container"></div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

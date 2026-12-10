@@ -1,0 +1,20 @@
+# Verbatim engine files copied byte-for-byte from the desktop repo
+# (pptx-compressor). They are NEVER edited in this repository: fix upstream,
+# then port with scripts/engine-sync.sh. One path per line; '#' starts a comment.
+pptx.go
+analyzer.go
+codec.go
+compressor.go
+batch.go
+resize.go
+types.go
+video.go
+video_windows.go
+video_other.go
+pptx_test.go
+codec_test.go
+decision_test.go
+compressor_test.go
+batch_test.go
+video_test.go
+display_test.go

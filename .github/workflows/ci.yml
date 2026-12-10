@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Vet, test, engine check, image build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      # ffmpeg lets the video-compression tests run instead of skipping.
+      # The runner image also lists third-party apt sources (e.g.
+      # packages.microsoft.com); one of them being unreachable must not fail
+      # CI, so a failed index refresh is only a warning. The install itself
+      # still fails the job if ffmpeg cannot be installed from Ubuntu.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update || echo "::warning::apt-get update reported errors (a third-party source may be down); continuing"
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "The following files are not formatted:"
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: Run tests
+        run: go test ./...
+
+      # Fails if a verbatim engine file (copied from pptx-compressor) was
+      # edited here instead of being fixed upstream and synced.
+      - name: Engine files match UPSTREAM.md
+        run: scripts/engine-check.sh
+
+      - name: Build container image
+        run: docker build -t pptx-compressor-web:ci .
