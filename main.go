@@ -23,6 +23,10 @@
 //   COOKIE_SECURE        "false" to allow the cookie over plain HTTP (true)
 //
 // Run locally:  go run .   then open http://localhost:8080
+//
+// "pptx-compressor-web -healthcheck" probes /healthz on $PORT and exits 0/1;
+// the container image uses it for its Docker HEALTHCHECK (the runtime image
+// has no curl).
 // =============================================================================
 
 package main
@@ -122,6 +126,9 @@ func newServer(cfg config) (*server, error) {
 // App Service sends before stopping a container) or Ctrl+C.
 func main() {
 	cfg := loadConfig()
+	if len(os.Args) > 1 && os.Args[1] == "-healthcheck" {
+		os.Exit(healthcheck(cfg.port))
+	}
 	setJobSlots(cfg.maxJobs)
 
 	srv, err := newServer(cfg)
@@ -163,4 +170,19 @@ func main() {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	srv.store.closeAll()
+}
+
+// healthcheck GETs http://127.0.0.1:<port>/healthz and returns the process
+// exit code: 0 when the server answers 200, 1 otherwise.
+func healthcheck(port string) int {
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		return 1
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
 }

@@ -1,0 +1,16 @@
+# Keep the build context small and free of local artefacts.
+.git
+.github
+docs
+*.md
+samples/
+testdata/output/
+tmp/
+*_compressed.pptx
+pptx-compressor-web
+*.exe
+*.test
+*.out
+coverage.*
+.vscode/
+.idea/
