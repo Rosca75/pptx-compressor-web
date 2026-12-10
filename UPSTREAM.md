@@ -17,7 +17,7 @@ bytes (line endings included) are exactly upstream's.
 |---|---|---|
 | **Verbatim engine** | `pptx.go`, `analyzer.go`, `codec.go`, `compressor.go`, `batch.go`, `resize.go`, `types.go`, `video.go`, `video_windows.go`, `video_other.go` | Never edited here. Hash-checked in CI. |
 | **Verbatim engine tests** | `pptx_test.go`, `codec_test.go`, `decision_test.go`, `compressor_test.go`, `batch_test.go`, `video_test.go`, `display_test.go` | Never edited here. Hash-checked in CI. Must stay green. |
-| **Frontend, copied then adapted** | `static/**` | CSS and most JS modules untouched; `index.html`, `api.js`, `state.js`, `analyze.js`, `compress.js`, `batch.js`, `report.js`, `options.js` adapted for upload/download. |
+| **Frontend, copied then adapted** | `static/**` | CSS and most JS modules untouched; `index.html`, `api.js`, `state.js`, `analyze.js`, `compress.js`, `batch.js`, `report.js`, `options.js`, `components.js` adapted for upload/download (`favicon.png` added). |
 | **Copied, then rewritten** | `CLAUDE.md`, `README.md`, `TESTING.md`, `.gitignore` | Web-specific content. |
 | **Copied unchanged** | `.gitattributes`, `LICENSE`, `go.sum` (then tidied) | |
 | **Renamed** | `build/appicon.png` → `static/favicon.png` | |
