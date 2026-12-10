@@ -518,3 +518,25 @@ func TestFolderStartChecks(t *testing.T) {
 		t.Errorf("start without uploads = %d %+v", code, e)
 	}
 }
+
+func TestExpansionWithinLimitNoOverflow(t *testing.T) {
+	const limit = 2 << 30 // 2 GiB
+	cases := []struct {
+		name  string
+		sizes []uint64
+		want  bool
+	}{
+		{"empty", nil, true},
+		{"under", []uint64{1 << 30, 1 << 30}, true},
+		{"exactly at limit", []uint64{limit}, true},
+		{"one byte over", []uint64{limit, 1}, false},
+		// A plain running total would wrap: 1000 + (2^64-500) = 500.
+		{"wraparound", []uint64{1000, ^uint64(0) - 499}, false},
+		{"max entry", []uint64{^uint64(0)}, false},
+	}
+	for _, c := range cases {
+		if got := expansionWithinLimit(c.sizes, limit); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

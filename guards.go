@@ -162,10 +162,12 @@ func checkPptxFile(p string, lim limits) error {
 	}
 
 	// Zip-bomb guard: the engine holds every inflated entry in RAM.
-	var total uint64
-	for _, zf := range zr.File {
-		total += zf.UncompressedSize64
-		if lim.maxUncompressedBytes > 0 && total > uint64(lim.maxUncompressedBytes) {
+	if lim.maxUncompressedBytes > 0 {
+		sizes := make([]uint64, len(zr.File))
+		for i, zf := range zr.File {
+			sizes[i] = zf.UncompressedSize64
+		}
+		if !expansionWithinLimit(sizes, uint64(lim.maxUncompressedBytes)) {
 			return inputErrorf("the file expands to more than %d MB once unpacked (limit)",
 				lim.maxUncompressedBytes>>20)
 		}
@@ -183,6 +185,22 @@ func checkPptxFile(p string, lim limits) error {
 		}
 	}
 	return nil
+}
+
+// expansionWithinLimit reports whether the declared entry sizes add up to at
+// most limit. It never computes a sum that could overflow: a ZIP64 entry can
+// declare a size near 2^64, and a plain running total would wrap around to a
+// small number and slip past the cap. Instead each size is compared with the
+// room still left under the limit before it is added.
+func expansionWithinLimit(sizes []uint64, limit uint64) bool {
+	var total uint64 // always <= limit, so limit-total cannot underflow
+	for _, n := range sizes {
+		if n > limit-total {
+			return false
+		}
+		total += n
+	}
+	return true
 }
 
 // checkImageHeader rejects a media part whose declared pixel count is above
